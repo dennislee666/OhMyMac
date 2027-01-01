@@ -3,6 +3,30 @@ import SQLite3
 
 func regression(_ temp: URL) throws {
   let now = Date()
+  precondition(Preferences.threshold(0) == 90 && Preferences.threshold(95) == 95)
+  precondition(Preferences.threshold(98) == 90)
+  var alert = LoadWarning()
+  func read(_ time: Double, _ values: [Double?], threshold: Int = 90) -> Set<Int> {
+    alert.update(
+      Sample(date: now.addingTimeInterval(time), values: values, cadence: 3), threshold: threshold)
+    return alert.active
+  }
+  precondition(read(0, [89.9, nil, 0]).isEmpty)
+  precondition(read(3, [90, 0, 91]) == [0, 2])
+  precondition(read(6, [85, 88, 84.9]) == [0])
+  precondition(read(9, [nil, 90, 88]) == [1])
+  precondition(read(12, [0, nil, 0]).isEmpty)
+  precondition(read(15, [0, 0, 95]) == [2])
+  precondition(read(45, [0, 0, 87]).isEmpty)
+  precondition(read(48, [0, 0, 85], threshold: 85) == [2])
+  precondition(read(48, [0, 0, 85], threshold: 90).isEmpty)
+  precondition(read(51, [.nan, 101, -1]).isEmpty)
+  let mark = AppleMark.outline(in: NSRect(x: 0, y: 0, width: 100, height: 100))
+  precondition(mark.contains(NSPoint(x: 50, y: 41)))
+  for x: CGFloat in [12, 88] {
+    precondition(!mark.contains(NSPoint(x: x, y: 41)) && mark.contains(NSPoint(x: x, y: 60)))
+  }
+  print("PASS both bites, per-resource load alerts, hysteresis, missing values and sleep gaps")
   precondition(Preferences.interval(0) == 3 && Preferences.interval(11) == 3)
   precondition((3...10).allSatisfy { Preferences.interval($0) == $0 })
   precondition(
@@ -129,6 +153,11 @@ func regression(_ temp: URL) throws {
   var invalid = row(10, nil)
   invalid.deviceGPUPercent = 104
   precondition(capacity.share(invalid, 1) == nil)
+  precondition(MachineCapacity.quietGPU(1, capacity.share(busy, 1)))
+  precondition(MachineCapacity.quietGPU(1, capacity.share(known, 1)))
+  precondition(!MachineCapacity.quietGPU(1, capacity.share(active, 1)))
+  precondition(!MachineCapacity.quietGPU(1, 0.001))
+  precondition(!MachineCapacity.quietGPU(0, 0) && !MachineCapacity.quietGPU(2, nil))
   let measured = [busy, known, active]
   for reverse in [true, false] {
     let ids = measured.sorted { $0.precedes($1, key: 1, descending: reverse, capacity: capacity) }

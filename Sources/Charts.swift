@@ -1,5 +1,15 @@
 import SwiftUI
 
+private struct QuietGPU: View {
+  let value: Double?
+  var body: some View {
+    Text(verbatim: "--")
+      .font(.system(size: 13, weight: .medium, design: .monospaced))
+      .foregroundColor(muted.opacity(0.65))
+      .accessibilityLabel(value == nil ? tr("GPU 无读数", "GPU data unavailable") : "GPU 0%")
+  }
+}
+
 struct ProcessMeter: View {
   let row: TaskRow
   let index: Int
@@ -7,7 +17,9 @@ struct ProcessMeter: View {
   let active: Bool
   var body: some View {
     HStack(spacing: 6) {
-      if let value = row.metric(index) {
+      if MachineCapacity.quietGPU(index, row.metric(index)) {
+        QuietGPU(value: row.metric(index)).frame(width: 87, alignment: .trailing)
+      } else if let value = row.metric(index) {
         Capsule().fill(.white.opacity(0.08)).frame(width: 55, height: 5)
           .overlay(alignment: .leading) {
             Capsule().fill(colors[index].opacity(active ? 1 : 0.74)).frame(
@@ -250,12 +262,18 @@ struct ShareMeter: View {
   static func width(_ index: Int) -> CGFloat { index == 2 ? 232 : 136 }
   var body: some View {
     let value = capacity.share(row, index)
+    if MachineCapacity.quietGPU(index, value) {
+      QuietGPU(value: value).frame(width: Self.width(index), height: 23)
+    } else {
+      meter(value)
+    }
+  }
+
+  private func meter(_ value: Double?) -> some View {
     let tint = colors[index]
-    let label =
-      value.map(MachineCapacity.label)
-      ?? (index == 1 ? tr("不可用", "Unavailable") : tr("等待采样", "Sampling"))
+    let label = value.map(MachineCapacity.label) ?? tr("等待采样", "Sampling")
     let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-    HStack(spacing: 8) {
+    return HStack(spacing: 8) {
       ZStack {
         shape.fill(value == nil ? Color.white.opacity(0.028) : tint.opacity(0.09))
         if let value {
@@ -280,19 +298,14 @@ struct ShareMeter: View {
       }
     }.frame(width: Self.width(index))
       .help(
-        index == 1 && value == nil
-          ? tr(
-            "系统未提供可信的进程 GPU 整机占比，累计运行时间不能代表设备容量。",
-            "No reliable per-process GPU capacity share. Runtime alone cannot establish this value."
-          )
-          : [
-            tr("进程 CPU 用量除以逻辑核心数", "CPU usage divided by logical core count"),
-            tr("占整机 GPU 总容量", "Share of total GPU capacity"),
-            tr(
-              "进程常驻内存除以物理总内存，共享页可能重复计入",
-              "Resident memory divided by physical RAM. Shared pages may be counted more than once."
-            ),
-          ][index]
+        [
+          tr("进程 CPU 用量除以逻辑核心数", "CPU usage divided by logical core count"),
+          tr("占整机 GPU 总容量", "Share of total GPU capacity"),
+          tr(
+            "进程常驻内存除以物理总内存，共享页可能重复计入",
+            "Resident memory divided by physical RAM. Shared pages may be counted more than once."
+          ),
+        ][index]
       )
       .accessibilityElement(children: .combine)
       .accessibilityLabel(

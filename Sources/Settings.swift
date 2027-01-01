@@ -3,8 +3,9 @@ import SwiftUI
 struct SettingsPage: View {
   @ObservedObject var model: Monitor
   @Binding var language: String
+  @AppStorage(Preferences.thresholdKey) private var threshold = 90
   var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
+    VStack(alignment: .leading, spacing: 14) {
       Text(tr("设置", "Settings")).font(.title2.bold())
       VStack(alignment: .leading, spacing: 14) {
         HStack {
@@ -22,7 +23,25 @@ struct SettingsPage: View {
             "Applies to system metrics, processes and trends. Longer intervals can miss short peaks."
           )
         ).foregroundColor(muted)
-      }.padding(22).card()
+      }.padding(18).card()
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          Image(nsImage: AppleMark.red)
+          Text(tr("菜单栏负载提醒", "Menu bar load alert")).font(.headline)
+          Spacer()
+          Button(tr("预览 4 秒", "Preview for 4 s")) { model.previewAlert?() }
+        }
+        Picker(tr("提醒阈值", "Alert threshold"), selection: $threshold) {
+          ForEach(Preferences.thresholds, id: \.self) { n in Text("\(n)%").tag(n) }
+        }.labelsHidden().pickerStyle(.segmented)
+        Text(
+          tr(
+            "关闭窗口后仍会监测。CPU、GPU 或内存达到阈值时苹果图标闪红，降至 \(threshold-5)% 以下后恢复。",
+            "Monitoring continues with the window closed. The apple flashes red for CPU, GPU or memory at the threshold and resets below \(threshold-5)%."
+          )
+        )
+        .foregroundColor(muted).font(.callout).fixedSize(horizontal: false, vertical: true)
+      }.padding(18).card()
       VStack(alignment: .leading, spacing: 14) {
         Label(tr("界面语言", "Language"), systemImage: "globe").font(.headline).foregroundColor(
           colors[1])
@@ -36,13 +55,14 @@ struct SettingsPage: View {
             "跟随系统时，中文系统使用中文，其他系统使用英文。",
             "System default uses Chinese for Chinese systems and English for all others.")
         ).foregroundColor(muted)
-      }.padding(22).card()
+      }.padding(18).card()
       HStack {
-        Label("OhMyMac", systemImage: "waveform.path.ecg").font(.headline).foregroundColor(mint)
+        Image(nsImage: AppleMark.normal).foregroundColor(mint)
+        Text("OhMyMac").font(.headline).foregroundColor(mint)
         Spacer()
         Text(tr("软件版本", "Version")).foregroundColor(muted)
         Text(Preferences.version).code(14)
-      }.padding(22).card()
+      }.padding(18).card()
       Spacer()
     }.padding(4)
   }

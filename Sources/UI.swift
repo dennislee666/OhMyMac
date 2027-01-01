@@ -139,10 +139,6 @@ struct ProcessList: View {
       }.frame(minHeight: 84, maxHeight: compact ? 173 : .infinity)
       HStack {
         if compact {
-          Text(
-            model.tasks.contains { $0.gpu != nil }
-              ? tr("— 表示无可用采样", "— No reading")
-              : tr("进程 GPU 计数不可用 · — 表示缺少数据", "GPU by process unavailable · — No data"))
           Spacer()
           Text(
             tr(
@@ -154,7 +150,6 @@ struct ProcessList: View {
               "0–100%  ·  CPU 按 \(capacity.threads) 个逻辑核心合计  ·  内存为 RSS / \(size(capacity.bytes))",
               "0–100%  ·  CPU across \(capacity.threads) cores  ·  RSS / \(size(capacity.bytes))"))
           Spacer()
-          Text(tr("GPU 不可用时，系统未提供可靠的进程占比", "GPU unavailable without a verified process share"))
         }
       }.font(.caption).foregroundColor(muted)
       if !compact {
@@ -428,7 +423,8 @@ struct Dashboard: View {
   }
   var header: some View {
     HStack {
-      Image(systemName: "waveform.path.ecg").font(.title).foregroundColor(mint)
+      Image(nsImage: AppleMark.normal).resizable().frame(width: 23, height: 23).foregroundColor(
+        mint)
       Text("OhMyMac").font(.system(size: 20, weight: .bold, design: .rounded))
       Spacer()
       tabs

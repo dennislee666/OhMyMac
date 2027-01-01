@@ -16,7 +16,8 @@ build_slice arm64
 wait "$intel"
 xcrun lipo -create .build/arm64 .build/x86_64 -output .build/OhMyMac-universal
 mv .build/OhMyMac-universal "$out/MacOS/OhMyMac"
-swift -module-cache-path "$PWD/.build/cache" Icon.swift
+xcrun swiftc -module-cache-path "$PWD/.build/cache" Sources/AppleMark.swift Icon.swift -o .build/icon-builder
+.build/icon-builder
 codesign --force --sign - OhMyMac.app
 codesign --verify --strict --verbose OhMyMac.app
 xcrun lipo -archs "$out/MacOS/OhMyMac"

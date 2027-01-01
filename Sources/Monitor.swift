@@ -54,6 +54,10 @@ struct MachineCapacity {
     default: return nil
     }
   }
+  // Visual placeholder only. Keep zero distinct from missing values for sorting.
+  static func quietGPU(_ index: Int, _ value: Double?) -> Bool {
+    index == 1 && (value == nil || value == 0)
+  }
   static func label(_ value: Double) -> String {
     if value > 0 && value < 0.01 { return "<0.01%" }
     if value > 100 { return ">100%" }
@@ -169,6 +173,8 @@ final class Monitor: ObservableObject {
     UserDefaults.standard.integer(forKey: Preferences.intervalKey))
   var timer: Timer?
   var visible = true
+  var onSample: ((Sample) -> Void)?
+  var previewAlert: (() -> Void)?
   private var busy = false
   private var lastDate: Date?
   private let persist: Bool
@@ -221,6 +227,7 @@ final class Monitor: ObservableObject {
       let list = includeTasks ? reader.tasks(reset: reset, limit: limit) : []
       let snapshot = includeTasks ? Frame(history.points, tasks: list, failed: history.failed) : nil
       DispatchQueue.main.async { [self] in
+        onSample?(point)
         if let snapshot { frame = snapshot }
         busy = false
       }

@@ -1,14 +1,32 @@
-# OhMyMac 1.3
+# OhMyMac 1.4.1
 
 原生 macOS 菜单栏应用，支持 macOS 13 Ventura 及以上的 Apple 芯片与 Intel Mac。SwiftUI、AppKit 和一个用于读取 Mach、libproc 统计的 C 接口，无第三方依赖。
 
+OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. Track CPU, GPU and memory usage, browse ten hours of local history, inspect processes and review cleanup suggestions. The interface supports English and Chinese.
+
+## 快速开始 / Quick start
+
+在 Mac 上安装包含 Swift 6.2 和 macOS SDK 的 Xcode 命令行工具后执行以下命令。
+
+On macOS 13 or later, use Xcode Command Line Tools with Swift 6.2 and the macOS SDK.
+
+```sh
+git clone https://github.com/dennislee666/OhMyMac.git
+cd OhMyMac
+./build.sh
+open OhMyMac.app
+```
+
+The build creates a locally signed Universal 2 app. No administrator privileges are needed for monitoring. Click the apple in the menu bar to reopen the dashboard. Cleanup requires selection and confirmation. Per-process GPU percentages depend on driver support.
+
 ## 开始使用
 
-从源码首次运行请先执行 `./build.sh`。双击同目录下的 **OhMyMac.app**。首次启动显示监控面板。关闭窗口后仍记录整机趋势，点击菜单栏的心电图标即可重新打开。右上角的省略号菜单可以彻底退出。菜单栏位置由 macOS 管理。应用不会自行添加登录项。
+首次启动显示监控面板。关闭或最小化窗口后仍记录整机趋势。点击菜单栏中左右各缺一口的苹果，即可重新打开面板。右上角的省略号菜单可以彻底退出。菜单栏位置由 macOS 管理。应用不会自行添加登录项。
 
+- **菜单栏** 平时图标跟随系统明暗。鼠标悬停可查看 CPU、GPU 和内存读数。任一可用指标达到阈值时，苹果图标闪红并在提示中列出高负载资源。默认达到 90% 提醒，触发项降至 85% 以下后恢复。设置里可选择 80%、85%、90% 或 95%，恢复线始终低 5 个百分点。点击「预览 4 秒」可检查效果，不改变采样数据。开启 macOS「减少动态效果」时红色常亮。
 - **监控** 默认每 3 秒刷新。数值旁是最近 60 秒，主图是过去 10 小时。把指针移到主图上查看采样时间和占用率。每次采样都保留，约每 30 秒批量写入 `~/Library/Application Support/OhMyMac/history.sqlite3`，正常退出时补写。旧版 history.json 仅作历史输入，保留原文件。首次运行、睡眠或退出期间没有采样的区间留空。仅持久化整机统计。
 - **信息** 后台读取机型、CPU、核心、物理内存、GPU、系统构建与内核、内置物理硬盘以及启动数据卷容量。物理硬盘和 APFS 共享空间的统计范围不同。无可靠整机生产日期时显示无法获取。
-- **程序** 按名称或 PID 搜索。点击 CPU、GPU、内存列标题切换排序，再次点击反转顺序。程序页每行按整机总资源显示 0–100% 占用条，数字位于条内。CPU 为单核口径除以逻辑核心总数，内存为 RSS 除以物理总量，同时显示实际容量。搜索不会改变分母。没有可信的进程 GPU 全机占比时显示「不可用」。排序使用未舍入的占比，缺测排在最后。监控页的简版排行仍按列最大值缩放。按进程列出，辅助进程单独计算。选择当前用户的进程后可以请求退出或强制退出，两者均需确认。操作前核对 PID、启动时间、用户，排除自身和 PID 1。图形应用通过 NSRunningApplication 请求退出，其他进程使用 SIGTERM 或 SIGKILL。进程可以拒绝普通退出，强制退出可能导致未保存的工作丢失。
+- **程序** 按名称或 PID 搜索。点击 CPU、GPU、内存列标题切换排序，再次点击反转顺序。程序页每行按整机总资源显示 0–100% 占用条，数字位于条内。CPU 为单核口径除以逻辑核心总数，内存为 RSS 除以物理总量，同时显示实际容量。搜索不会改变分母。进程 GPU 占比为零或没有可信读数时只显示浅灰色 `--`。排序使用未舍入的占比，缺测排在最后。监控页的简版排行仍按列最大值缩放。按进程列出，辅助进程单独计算。选择当前用户的进程后可以请求退出或强制退出，两者均需确认。操作前核对 PID、启动时间、用户，排除自身和 PID 1。图形应用通过 NSRunningApplication 请求退出，其他进程使用 SIGTERM 或 SIGKILL。进程可以拒绝普通退出，强制退出可能导致未保存的工作丢失。
 - **设置** 采样间隔 3–10 秒，立即生效并保留。默认跟随系统，中文系统使用中文，其他系统使用英文。也可选择中文或 English，页面底部显示版本号。
 - **清理** 点击开始扫描。按大小汇总各来源，每行显示来源、路径、原因和大小，悬停查看处理建议。切换分类会清除选择。放大镜可在访达中定位。逐项勾选后，在确认窗口核对完整路径。文件或目录身份变化、应用仍在运行或权限不足时可能跳过，详情会列出失败项。目录操作包含所有子项，扫描无法保证检测到深层子项的每一次变化。处理前请先退出相关应用。
 
@@ -39,6 +57,7 @@
 ```sh
 ./build.sh
 ./test.sh
+./test-menu.sh  # 在图形会话下运行独立的菜单栏测试窗口
 ./test.sh x86_64  # Apple 芯片上需要已安装 Rosetta 2
 lipo -archs OhMyMac.app/Contents/MacOS/OhMyMac
 otool -arch all -l OhMyMac.app/Contents/MacOS/OhMyMac | grep -E 'architecture|minos'
@@ -48,3 +67,9 @@ codesign --verify --strict --verbose OhMyMac.app
 构建脚本合并 arm64 和 x86_64，生成图标并进行本地 ad hoc 签名。未使用 Developer ID 签名或公证，跨设备下载可能遇到 Gatekeeper 限制。重编译后系统可能要求重新授权。
 
 验证环境为 Apple M4、macOS 15.7.3。两种架构分别通过原生和 Rosetta 2 运行测试。测试用独立临时目录检查历史淘汰与恢复、扫描阈值、应用和缓存发现、符号链接、文件变更、未选择保护和废纸篓范围，并读取实时系统统计。Tests/Render.swift 是独立的界面检查入口。执行 `./render.sh` 编译后，可执行 `.build/render live` 、`.build/render tasks` 或 `.build/render info` 在 Screenshots 目录生成真实截图。fixture、missing、cleanup 模式使用隔离的测试数据。详见 [审计报告](AUDIT.md)。未在 Intel 真机或 macOS 13 真机验证，未实测终止其他程序、移除用户文件或永久清空实际废纸篓。
+
+## 许可证 / License
+
+本项目采用 [MIT 许可证](LICENSE)。请在分发时保留版权及许可声明。
+
+Licensed under the [MIT License](LICENSE).
