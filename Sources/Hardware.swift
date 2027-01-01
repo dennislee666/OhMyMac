@@ -1,6 +1,20 @@
 import Foundation
 import Metal
 
+struct VolumeUsage {
+  let capacity, available: UInt64
+  let format: String
+  var used: UInt64? { capacity > 0 && available <= capacity ? capacity - available : nil }
+  var percentUsed: Double? { used.map { 100 * Double($0) / Double(capacity) } }
+  static func read(_ root: URL = URL(fileURLWithPath: "/System/Volumes/Data")) -> VolumeUsage {
+    let stats = try? root.resourceValues(forKeys: [
+      .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeLocalizedFormatDescriptionKey,
+    ])
+    return VolumeUsage(capacity: UInt64(max(0, stats?.volumeTotalCapacity ?? 0)),
+      available: stats?.volumeAvailableCapacity.map { UInt64(max(0, $0)) } ?? .max,
+      format: stats?.volumeLocalizedFormatDescription ?? tr("无法获取", "Unavailable"))
+  }
+}
 struct Hardware {
   static func text(_ key: String) -> String? {
     var length = 0
@@ -71,12 +85,9 @@ struct Hardware {
       names.append(device + (bytes.map { " · " + Self.storage($0) } ?? ""))
     }
     drives = names.isEmpty ? unknown : names.joined(separator: " / ")
-    let root = URL(fileURLWithPath: "/System/Volumes/Data")
-    let stats = try? root.resourceValues(forKeys: [
-      .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeLocalizedFormatDescriptionKey,
-    ])
-    capacity = UInt64(max(0, stats?.volumeTotalCapacity ?? 0))
-    available = stats?.volumeAvailableCapacity.map { UInt64(max(0, $0)) } ?? .max
-    format = stats?.volumeLocalizedFormatDescription ?? unknown
+    let volume = VolumeUsage.read()
+    capacity = volume.capacity
+    available = volume.available
+    format = volume.format
   }
 }

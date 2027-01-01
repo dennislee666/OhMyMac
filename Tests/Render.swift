@@ -32,18 +32,33 @@ import SwiftUI
         ? nil
         : mode.hasPrefix("fixtureZero")
           ? SwapUsage(used: 0, total: 0) : SwapUsage(used: 1536 << 20, total: 4 << 30)
-      model.frame = Frame(points, cpuCores: bars, gpu: gpu, swap: swap)
+      let usage = VolumeUsage(capacity: 245_107_195_904, available: 57_000_000_000, format: "APFS")
+      let external = VolumeUsage(capacity: 500_000_000_000, available: 351_000_000_000, format: "APFS")
+      let data = (0..<21).map { i in DiskPoint(date: date.addingTimeInterval(Double(i - 20) * 3),
+        rate: i == 6 ? nil : DiskRate(read: Double((i * 17) % 82), write: Double((i * 29) % 95))) }
+      let disk = DiskFrame(devices: [
+        DiskDevice(id: "disk0", name: "APPLE SSD", rawSize: 251_000_000_000, external: false, usage: usage),
+        DiskDevice(id: "disk2", name: "External SSD", rawSize: 500_000_000_000, external: true, usage: external),
+      ], network: [DiskDevice(id: "/Volumes/MacMini_Data", name: "NAS", rawSize: nil, external: true, usage: nil)],
+        usage: DiskTopology.usage([(usage.capacity, usage.available), (external.capacity, external.available)]),
+        points: ["disk0": data, "disk2": data, DiskFrame.totalID: data])
+      model.frame = Frame(points, cpuCores: bars, gpu: gpu, swap: swap, disk: disk)
+      let sampleApp = IdleApp(pid: 99000, name: "TextEdit", bundle: "com.apple.textedit", path: "/Example/TextEdit.app", activation: 0)
+      let obs = IdleObservation(app: sampleApp, metrics: IdleProbe(born: 1, cpu: 0, ram: 120 << 20,
+        reads: 0, writes: 0, children: 0))
+      model.optimizer.preview(ResourceReading(sample: points.last!, swap: swap),
+        suggestions: [IdleSuggestion(evidence: IdleEvidence(observation: obs, last: 2100, start: 0))])
     }
-    let cleanup = mode.hasPrefix("cleanup")
+    let cleanup = mode.hasPrefix("cleanup") || mode.hasPrefix("fixtureDisk")
     let cleaner = Cleaner()
     if cleanup {
       let base = URL(fileURLWithPath: "/Users/demo")
       let identity = Identity(URL(fileURLWithPath: "Info.plist"))!
       let examples: [(Kind, String, UInt64, String)] = [
-        (.downloads, "Downloads/Studio-Installer.dmg", 1730, ""),
+        (.downloads, "Downloads/Studio-Installer.dmg", 1730, "added:132"),
         (.cache, "Library/Caches/Google/Chrome/Default/Cache/Cache_Data", 700, "Chrome"),
         (.apps, "Applications/Sample Studio.app", 385, "9"),
-        (.downloads, "Downloads/Archive.zip", 245, ""),
+        (.largeFiles, "Documents/Archive.zip", 245, "usage:197"),
         (.trash, ".Trash/Export.mov", 185, ""),
         (.attachments, "Library/Mail/Attachments/Presentation.pdf", 62, ""),
       ]
@@ -57,14 +72,18 @@ import SwiftUI
     let tab =
       cleanup
       ? 2
-      : mode.hasPrefix("settings")
+      : mode.hasPrefix("network") ? 6 : mode.hasPrefix("fixtureOptimize") ? 5 : mode.hasPrefix("settings")
         ? 4 : mode.hasPrefix("tasks") ? 1 : mode.hasPrefix("info") ? 3 : 0
     let view = NSHostingView(
-      rootView: Dashboard(
-        model: model, initialTab: tab, cleaner: cleaner
-      )
+      rootView: Group {
+        if mode.hasPrefix("fixtureDiskDetail") {
+          DiskOverview(disk: model.frame.disk).padding(18).background(panelColor).foregroundColor(.white)
+        } else {
+          Dashboard(model: model, initialTab: tab, cleaner: cleaner)
+        }
+      }
       .overlay(alignment: .bottom) {
-        if cleanup {
+        if cleanup && !fixture {
           Text(tr("示例数据 · 清理界面验证", "Sample data · Cleanup preview")).foregroundColor(.orange).font(
             .caption)
         }
@@ -83,7 +102,7 @@ import SwiftUI
     window.center()
     window.orderFront(nil)
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + (mode == "live" ? 63 : mode.hasPrefix("info") ? 6 : 4)
+      deadline: .now() + (mode == "live" || mode.hasPrefix("network") ? 10 : mode.hasPrefix("info") ? 6 : 4)
     ) {
       view.layoutSubtreeIfNeeded()
       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!

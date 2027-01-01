@@ -2,10 +2,11 @@ import AppKit
 import CoreServices
 
 enum Kind: CaseIterable {
-  case downloads, cache, apps, attachments, trash
+  case downloads, largeFiles, cache, apps, attachments, trash
   var title: String {
     switch self {
-    case .downloads: return tr("下载大文件", "Downloads")
+    case .downloads: return tr("旧下载", "Old downloads")
+    case .largeFiles: return tr("闲置大文件", "Old large files")
     case .cache: return tr("大缓存", "Web caches")
     case .apps: return tr("程序", "Apps")
     case .attachments: return tr("大附件", "Attachments")
@@ -15,6 +16,7 @@ enum Kind: CaseIterable {
   var icon: String {
     switch self {
     case .downloads: return "arrow.down.circle"
+    case .largeFiles: return "doc.zipper"
     case .cache: return "archivebox"
     case .apps: return "square.grid.2x2"
     case .attachments: return "paperclip"
@@ -25,8 +27,10 @@ enum Kind: CaseIterable {
     switch self {
     case .downloads:
       return tr(
-        "下载文件夹中至少 100 MiB 的完整文件，不含已识别的下载临时文件。",
-        "Downloads of at least 100 MiB, excluding known partial files.")
+        "下载中至少 100 MiB、超过 90 天且无近期使用记录的完整文件。",
+        "Complete downloads ≥ 100 MiB, at least 90 days old, with no recorded recent use.")
+    case .largeFiles:
+      return tr("桌面、文稿和媒体目录中至少 100 MiB、Spotlight 记录超过 90 天未打开的普通文件。", "Regular files ≥ 100 MiB in standard personal folders with Spotlight last use over 90 days ago.")
     case .cache:
       return tr(
         "仅列出已退出浏览器的可重建网页缓存，至少 100 MiB。",
@@ -68,15 +72,57 @@ struct WebCache {
     }
   }
   var running: Bool {
-    NSWorkspace.shared.runningApplications.contains {
+    if NSWorkspace.shared.runningApplications.contains(where: {
       $0.bundleIdentifier == bundleID || $0.bundleIdentifier?.hasPrefix(bundleID + ".") == true
-    }
+    }) { return true }
+    let prefix = ["Chrome": "Google Chrome", "Edge": "Microsoft Edge", "Brave": "Brave Browser"][name] ?? name
+    return prefix.withCString { processPrefixRunning($0) != 0 }
   }
 }
 
 func lastUsed(_ url: URL) -> Date? {
   guard let item = MDItemCreate(nil, url.path as CFString) else { return nil }
   return MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date
+}
+func addedDate(_ url: URL) -> Date? {
+  guard let item = MDItemCreate(nil, url.path as CFString) else { return nil }
+  return MDItemCopyAttribute(item, kMDItemDateAdded) as? Date
+}
+struct FileAge {
+  let days: Int
+  enum Basis: String { case usage, added, modified }
+  let basis: Basis
+  var storage: String { basis.rawValue + ":" + String(days) }
+  static func decode(_ value: String) -> FileAge? {
+    let pieces = value.split(separator: ":")
+    guard pieces.count == 2, let basis = Basis(rawValue: String(pieces[0])),
+      let days = Int(pieces[1]), days >= 90 else { return nil }
+    return FileAge(days: days, basis: basis)
+  }
+  var label: String {
+    switch basis {
+    case .usage: return tr("最后打开距今 \(days) 天", "Last opened \(days)d ago")
+    case .added: return tr("加入下载目录距今 \(days) 天", "Added to Downloads \(days)d ago")
+    case .modified: return tr("创建/修改距今 \(days) 天（未确认打开记录）", "Created/modified \(days)d ago; use unknown")
+    }
+  }
+  static func evaluate(used: Date?, added: Date?, modified: Date?, created: Date?, downloads: Bool, now: Date) -> FileAge? {
+    let limit = now.addingTimeInterval(-90 * 86400)
+    guard let modified, modified < limit, used.map({ $0 < limit }) ?? true else { return nil }
+    let date: Date
+    let basis: Basis
+    if let used { date = used; basis = .usage }
+    else if downloads, let added { date = added; basis = .added }
+    else if downloads, let created { date = max(created, modified); basis = .modified }
+    else { return nil }
+    guard date < limit, !downloads || added.map({ $0 < limit }) != false else { return nil }
+    return FileAge(days: Int(now.timeIntervalSince(date) / 86400), basis: basis)
+  }
+}
+func fileAge(_ url: URL, downloads: Bool, now: Date, use: Date?, added: Date?) -> FileAge? {
+  guard let r = try? url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey]) else { return nil }
+  return FileAge.evaluate(used: use, added: added, modified: r.contentModificationDate,
+    created: r.creationDate, downloads: downloads, now: now)
 }
 func inactiveApp(_ date: Date?, now: Date) -> Bool {
   guard let date, let limit = Calendar.current.date(byAdding: .month, value: -6, to: now) else {
@@ -112,7 +158,7 @@ struct Candidate: Identifiable {
   let detail: String
   var note: String {
     switch kind {
-    case .downloads: return tr("下载文件 ≥ 100 MiB", "Download ≥ 100 MiB")
+    case .downloads, .largeFiles: return FileAge.decode(detail)?.label ?? (detail.isEmpty ? tr("文件 ≥ 100 MiB", "File ≥ 100 MiB") : detail)
     case .cache: return tr("\(detail) · 可重建网页缓存", "\(detail) · Web cache")
     case .apps: return tr("已 \(detail) 个月未使用", "Unused for \(detail) months")
     case .attachments: return tr("大附件 · 超过 90 天未修改", "Large · Unchanged > 90d")
@@ -122,6 +168,7 @@ struct Candidate: Identifiable {
   var source: String {
     switch kind {
     case .downloads: return tr("下载", "Downloads")
+    case .largeFiles: return tr("闲置大文件", "Old large file")
     case .apps: return tr("程序", "Apps")
     case .cache: return tr("缓存", "Cache")
     case .trash: return tr("垃圾箱", "Trash")
@@ -131,7 +178,7 @@ struct Candidate: Identifiable {
   }
   var advice: String {
     switch kind {
-    case .downloads:
+    case .downloads, .largeFiles:
       if ["dmg", "pkg", "zip", "xip", "iso"].contains(url.pathExtension.lowercased()) {
         return tr(
           "确认安装或解压已完成、无需保留原包后再移除。",
@@ -177,6 +224,17 @@ struct Candidate: Identifiable {
       return !runningApp(url) && Bundle.main.bundleURL.standardizedFileURL.path != path
         && inactiveApp(lastUsed(url), now: Date())
     }
+    if kind == .attachments {
+      guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+        let modified = v.contentModificationDate,
+        Date().timeIntervalSince(modified) > 90 * 86400,
+        lastUsed(url).map({ Date().timeIntervalSince($0) > 90 * 86400 }) ?? true else { return false }
+    }
+    if kind == .downloads || kind == .largeFiles {
+      let download = kind == .downloads
+      return !fm.fileExists(atPath: path + ".aria2") &&
+        fileAge(url, downloads: download, now: Date(), use: lastUsed(url), added: addedDate(url)) != nil
+    }
     if kind == .cache {
       guard root.path == fm.homeDirectoryForCurrentUser.appending(path: "Library/Caches").path,
         let browser = WebCache.match(url, root: root), !browser.running
@@ -212,6 +270,7 @@ final class FinderScan {
     }
   }
   var usage: (URL) -> Date? = lastUsed
+  var added: (URL) -> Date? = addedDate
   var appRunning: (URL) -> Bool = runningApp
   var browserRunning: (WebCache) -> Bool = { $0.running }
   let now = Date()
@@ -327,12 +386,17 @@ final class FinderScan {
         guard
           let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
           (info.fileSize ?? 0) >= 10 << 20, let date = info.contentModificationDate,
-          now.timeIntervalSince(date) > 90 * 86400
+          now.timeIntervalSince(date) > 90 * 86400,
+          usage(url).map({ now.timeIntervalSince($0) > 90 * 86400 }) ?? true
         else { continue }
         add(url, root: root, kind: kind, minimum: 10 << 20)
-      case .downloads:
-        guard !fm.fileExists(atPath: url.path + ".aria2") else { continue }
-        add(url, root: root, kind: kind, minimum: 100 << 20)
+      case .downloads, .largeFiles:
+        guard !fm.fileExists(atPath: url.path + ".aria2"),
+          let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+          info.isRegularFile == true, (info.fileSize ?? 0) >= 100 << 20,
+          let age = fileAge(url, downloads: kind == .downloads, now: now, use: usage(url), added: added(url))
+        else { continue }
+        add(url, root: root, kind: kind, note: age.storage, minimum: 100 << 20)
       default: break
       }
     }
@@ -344,6 +408,7 @@ final class FinderScan {
       scan(dir, .apps)
     }
     scan(home.appending(path: "Downloads"), .downloads)
+    for dir in ["Desktop", "Documents", "Movies", "Music", "Pictures"] { scan(home.appending(path: dir), .largeFiles) }
     for dir in [
       "Library/Messages/Attachments", "Library/Mail",
       "Library/Containers/com.apple.mail/Data/Library/Mail Downloads",
@@ -351,6 +416,48 @@ final class FinderScan {
       scan(home.appending(path: dir), .attachments)
     }
     scan(home.appending(path: ".Trash"), .trash)
+  }
+}
+// Quick Clean has a narrower authorization than manual cleanup. The cache is isolated
+// by an atomic same-parent rename before permanent removal, so a restarted browser
+// cannot recreate or write into the original directory while it is being removed.
+enum QuickCacheRemoval {
+  static func remove(_ item: Candidate, approvedRoot: URL,
+    isRunning: (WebCache) -> Bool = { $0.running }) throws {
+    struct Rejected: LocalizedError {
+      let reason: String
+      var errorDescription: String? { reason }
+    }
+    let path = item.url.standardizedFileURL.path
+    guard item.kind == .cache, item.root.standardizedFileURL == approvedRoot.standardizedFileURL,
+      approvedRoot.resolvingSymlinksInPath().path == approvedRoot.path,
+      let browser = WebCache.match(item.url, root: approvedRoot),
+      path == item.url.resolvingSymlinksInPath().path,
+      Identity(item.url) == item.identity, !isRunning(browser),
+      FinderScan().cacheSize(item.url) != nil, !isRunning(browser),
+      Identity(item.url) == item.identity
+    else { throw Rejected(reason: tr("缓存已变化、无法验证或浏览器仍在运行", "Cache changed, unverified or browser running")) }
+    let isolated = item.url.deletingLastPathComponent().appending(path: ".OhMyMac-cache-" + UUID().uuidString)
+    try fm.moveItem(at: item.url, to: isolated)
+    do {
+      guard let id = Identity(isolated), id.dev == item.identity.dev, id.inode == item.identity.inode,
+        FinderScan().cacheSize(isolated) != nil, !isRunning(browser),
+        Identity(isolated) == id
+      else { throw Rejected(reason: tr("隔离后的缓存无法核实", "Isolated cache could not be verified")) }
+      try fm.removeItem(at: isolated)
+    } catch {
+      // Never overwrite a newly created cache. If rollback is blocked, tell the user where
+      // the isolated directory remains; do not delete or merge an unverified replacement.
+      if fm.fileExists(atPath: isolated.path) {
+        if !fm.fileExists(atPath: item.url.path) {
+          do { try fm.moveItem(at: isolated, to: item.url) }
+          catch { throw Rejected(reason: tr("未完成清理，隔离目录保留：", "Cleanup incomplete, isolated folder retained: ") + isolated.path) }
+        } else {
+          throw Rejected(reason: tr("未完成清理，隔离目录保留：", "Cleanup incomplete, isolated folder retained: ") + isolated.path)
+        }
+      }
+      throw error
+    }
   }
 }
 final class Cleaner: ObservableObject {
@@ -372,6 +479,49 @@ final class Cleaner: ObservableObject {
   @Published var busy = false
   @Published var scanning = false
   @Published var details = ""
+  @Published var spaceReport = ""
+  static func automatic(_ items: [Candidate]) -> [Candidate] {
+    items.filter { $0.kind == .cache }
+  }
+  // Clicking the dedicated action authorizes only validated web caches, never user files or Trash.
+  func quickClean() {
+    guard !busy else { return }
+    busy = true
+    selected = []
+    details = ""
+    spaceReport = ""
+    DispatchQueue.global(qos: .utility).async {
+      let root = fm.homeDirectoryForCurrentUser.appending(path: "Library/Caches")
+      let scan = FinderScan()
+      scan.scan(root, .cache)
+      let batch = Self.automatic(scan.items)
+      let before = VolumeUsage.read()
+      var success = Set<String>()
+      var failures = scan.skipped.sorted()
+      for item in batch {
+        do {
+          try QuickCacheRemoval.remove(item, approvedRoot: root)
+          success.insert(item.id)
+        } catch { failures.append(item.id + " · " + error.localizedDescription) }
+      }
+      let after = VolumeUsage.read()
+      let report: String
+      if batch.isEmpty {
+        report = tr("没有符合安全规则的缓存；未处理任何个人文件。", "No safe cache candidates; no personal files touched.")
+      } else if before.used != nil, after.used != nil {
+        report = tr("已永久清除 \(success.count) 项可重建缓存。启动数据卷实际可用：\(Hardware.storage(before.available)) → \(Hardware.storage(after.available))（系统同时活动）。",
+          "Permanently cleared \(success.count) rebuildable caches. Startup free space: \(Hardware.storage(before.available)) → \(Hardware.storage(after.available)) (other system activity may affect readings).")
+      } else { report = tr("容量无法核实；不报告释放量。", "Capacity unavailable; reclaimed space not reported.") }
+      DispatchQueue.main.async {
+        self.items.removeAll { $0.kind == .cache }
+        self.items.append(contentsOf: batch.filter { !success.contains($0.id) && fm.fileExists(atPath: $0.id) })
+        self.busy = false
+        self.result = (success.count, failures.count, true)
+        self.details = failures.joined(separator: "\n")
+        self.spaceReport = report
+      }
+    }
+  }
   private var job: DispatchWorkItem?
   func cancel() { job?.cancel() }
   func start() {
@@ -381,6 +531,7 @@ final class Cleaner: ObservableObject {
     selected = []
     items = []
     details = ""
+    spaceReport = ""
 
     let scan = FinderScan()
     let work = DispatchWorkItem {
@@ -409,6 +560,7 @@ final class Cleaner: ObservableObject {
     busy = true
 
     Task.detached(priority: .userInitiated) {
+      let before = VolumeUsage.read()
       var success = Set<String>()
       var failures = [String]()
       for item in batch {
@@ -429,12 +581,19 @@ final class Cleaner: ObservableObject {
           success.insert(item.id)
         } catch { failures.append(item.id + " · " + error.localizedDescription) }
       }
+      let after = VolumeUsage.read()
+      let report: String
+      if before.used != nil, after.used != nil {
+        report = tr("启动数据卷实际可用：\(Hardware.storage(before.available)) → \(Hardware.storage(after.available))。系统同时活动；入废纸篓不等于释放空间。",
+          "Startup free space measured: \(Hardware.storage(before.available)) → \(Hardware.storage(after.available)). Other system activity may affect readings; moving to Trash does not reclaim space.")
+      } else { report = tr("容量无法核实；不报告释放量。", "Capacity unavailable; reclaimed space not reported.") }
       await MainActor.run { [success, failures] in
         self.items.removeAll { success.contains($0.id) }
         self.selected = []
         self.busy = false
         self.result = (success.count, failures.count, true)
         self.details = failures.joined(separator: "\n")
+        self.spaceReport = report
       }
     }
   }

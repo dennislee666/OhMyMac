@@ -63,6 +63,7 @@ struct ProcessList: View {
         Text("\(model.tasks.count)").code().foregroundColor(muted)
         Spacer()
         if compact {
+          Button(tr("一键优化", "Optimize")) { tab = 5 }.buttonStyle(.borderedProminent).tint(mint)
           Button(tr("全部程序  →", "All processes  →")) { tab = 1 }.buttonStyle(.plain).foregroundColor(
             mint)
         } else {
@@ -201,7 +202,7 @@ private struct CleanupRow: View {
   let hover: (Bool) -> Void
   var tint: Color {
     switch item.kind {
-    case .downloads: return colors[1]
+    case .downloads, .largeFiles: return colors[1]
     case .cache: return mint
     case .apps: return colors[2]
     case .attachments: return .orange
@@ -219,7 +220,7 @@ private struct CleanupRow: View {
         Text(item.url.lastPathComponent).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
         Text(item.id).font(.caption).foregroundColor(muted).lineLimit(1).truncationMode(.middle)
       }.frame(maxWidth: .infinity, alignment: .leading)
-      Text(item.note).foregroundColor(muted).font(.system(size: 12)).frame(
+      Text(item.note).foregroundColor(muted).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.8).frame(
         width: 182, alignment: .leading)
       Text(size(item.bytes)).code().frame(width: 92, alignment: .trailing)
       Button {
@@ -234,10 +235,12 @@ private struct CleanupRow: View {
 }
 struct CleanupView: View {
   @ObservedObject var cleaner: Cleaner
+  @ObservedObject var model: Monitor
   @State private var kind: Kind?
   @State private var hovered: Candidate?
   @State private var confirm = false
   @State private var showDetails = false
+  @State private var showDisks = false
   var filtered: [Candidate] { cleaner.items.filter { kind == nil || $0.kind == kind } }
   func category(_ k: Kind?) -> some View {
     let group = cleaner.items.filter { k == nil || $0.kind == k }
@@ -248,7 +251,7 @@ struct CleanupView: View {
     } label: {
       VStack(alignment: .leading, spacing: 9) {
         Label(k?.title ?? tr("本机建议", "This Mac"), systemImage: k?.icon ?? "desktopcomputer")
-          .font(.system(size: 13, weight: .medium))
+          .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.65)
         Text(size(group.reduce(0) { $0 + $1.bytes })).code(15).lineLimit(1).minimumScaleFactor(0.8)
       }.frame(maxWidth: .infinity, alignment: .leading).padding(13)
         .foregroundColor(kind == k ? mint : muted)
@@ -260,7 +263,21 @@ struct CleanupView: View {
     let list = filtered
     let batch = list.filter { cleaner.selected.contains($0.id) }
     let permanent = batch.first?.kind == .trash
-    VStack(spacing: 16) {
+    VStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 7) {
+        HStack {
+          Label(tr("本地磁盘容量", "Local disk capacity"), systemImage: "internaldrive").font(.headline).foregroundColor(mint)
+          Spacer()
+          Text(tr("独立容量池 · 不含网络及虚拟盘", "Independent pools · excludes network & virtual disks")).font(.caption).foregroundColor(muted)
+          Button(tr("各磁盘详情", "All disks")) { showDisks = true }
+        }
+        DiskWideCapacity(volume: model.frame.disk.usage)
+      }.padding(12).card().sheet(isPresented: $showDisks) {
+        VStack {
+          DiskOverview(disk: model.frame.disk)
+          Button(tr("关闭", "Close")) { showDisks = false }.keyboardShortcut(.cancelAction)
+        }.padding(15).frame(width: 850, height: 530)
+      }
       HStack {
         Text(tr("存储清理", "Storage cleanup")).font(.title2.bold())
         Text(cleaner.status).foregroundColor(muted)
@@ -274,10 +291,15 @@ struct CleanupView: View {
           tr(
             "按需在系统设置里添加 OhMyMac，重启后重新扫描。",
             "Add OhMyMac in System Settings if needed, relaunch and scan again."))
+        Button(tr("一键清理", "Quick clean")) { cleaner.quickClean() }
+          .buttonStyle(.borderedProminent).tint(mint)
+          .disabled(cleaner.busy || model.optimizer.busy)
+          .help(tr("仅永久清除已退出浏览器的安全可重建网页缓存，不清空垃圾箱。", "Permanently removes only verified rebuildable caches of closed browsers; never empties Trash."))
         Button(cleaner.scanning ? tr("取消扫描", "Stop scan") : tr("开始扫描", "Scan")) {
           if cleaner.scanning { cleaner.cancel() } else { cleaner.start() }
-        }.buttonStyle(.borderedProminent).tint(mint).disabled(cleaner.busy && !cleaner.scanning)
+        }.buttonStyle(.borderedProminent).tint(mint).disabled((cleaner.busy && !cleaner.scanning) || model.optimizer.busy)
       }
+      if !cleaner.spaceReport.isEmpty { Text(cleaner.spaceReport).font(.caption).foregroundColor(muted).frame(maxWidth: .infinity, alignment: .leading) }
       HStack {
         category(nil)
         ForEach(Kind.allCases, id: \.self) { k in category(k) }
@@ -349,7 +371,7 @@ struct CleanupView: View {
         Button(permanent ? tr("永久删除所选…", "Delete forever…") : tr("移到废纸篓…", "Move to Trash…")) {
           confirm = true
         }.disabled(
-          batch.isEmpty || cleaner.busy)
+          batch.isEmpty || cleaner.busy || model.optimizer.busy)
       }
     }.onChange(of: cleaner.busy) { _ in hovered = nil }.sheet(isPresented: $confirm) {
       VStack(alignment: .leading, spacing: 16) {
@@ -377,6 +399,7 @@ struct CleanupView: View {
             role: .destructive
           ) {
             confirm = false
+            guard !model.optimizer.busy else { return }
             cleaner.apply(batch)
           }
         }
@@ -409,6 +432,7 @@ struct Dashboard: View {
           VStack(spacing: 14) {
             HStack(spacing: 14) {
               ForEach(0..<3) { i in Metric(model: model, index: i, height: height) }
+              DiskMetric(model: model, tab: $tab)
             }.frame(height: height)
             ProcessList(model: model, compact: true, tab: $tab)
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -416,11 +440,15 @@ struct Dashboard: View {
       } else if tab == 1 {
         ProcessList(model: model, compact: false, tab: $tab)
       } else if tab == 2 {
-        CleanupView(cleaner: cleaner)
+        CleanupView(cleaner: cleaner, model: model)
       } else if tab == 3 {
         Information()
-      } else {
+      } else if tab == 4 {
         SettingsPage(model: model, language: $language)
+      } else if tab == 5 {
+        OptimizeView(optimizer: model.optimizer, cleanupBusy: cleaner.busy)
+      } else {
+        NetworkView()
       }
     }.padding(18).frame(minWidth: 920, minHeight: 660).background(panelColor).foregroundColor(
       .white
@@ -452,20 +480,20 @@ struct Dashboard: View {
   }
   var tabs: some View {
     HStack(spacing: 4) {
-      ForEach(0..<5) { i in
+      ForEach(0..<7) { i in
         Button {
           tab = i
         } label: {
           Label(
             [
-              tr("监控", "Monitor"), tr("程序", "Processes"), tr("清理", "Cleanup"), tr("信息", "Info"),
-              tr("设置", "Settings"),
+              tr("监控", "Monitor"), tr("程序", "Processes"), tr("磁盘", "Disk"), tr("信息", "Info"),
+              tr("设置", "Settings"), tr("优化", "Optimize"), tr("网络", "Network"),
             ][i],
             systemImage: [
-              "chart.xyaxis.line", "square.stack.3d.up", "sparkles", "info.circle", "gearshape",
+              "chart.xyaxis.line", "square.stack.3d.up", "internaldrive", "info.circle", "gearshape", "bolt.circle", "network",
             ][i]
           )
-          .font(.headline).padding(.horizontal, 10).frame(height: 32)
+          .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 7).frame(height: 32)
           .foregroundColor(tab == i ? mint : muted)
           .background(tab == i ? mint.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain)

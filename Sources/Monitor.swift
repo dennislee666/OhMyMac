@@ -58,12 +58,15 @@ struct GPUReading {
   let cores: [Double?]
   let stages: [Double?]
   let name: String?
+  private(set) var allDevicesKnown: Bool
+  var idleLoad: Double? { allDevicesKnown ? load : nil }
 
   init(stats: [String: Any] = [:], count: Int? = nil, name: String? = nil) {
     func level(_ key: String) -> Double? { validLoad((stats[key] as? NSNumber)?.doubleValue) }
     self.name = name
     self.count = count.flatMap { $0 > 0 ? $0 : nil }
     load = level("Device Utilization %") ?? level("GPU Activity(%)")
+    allDevicesKnown = load != nil
     stages = [load, level("Renderer Utilization %"), level("Tiler Utilization %")]
     // Only accept a driver-supplied vector with an explicit percent unit and matching width.
     // Renderer and tiler are stages of the same GPU, never independent cores.
@@ -82,6 +85,7 @@ struct GPUReading {
     else { return GPUReading() }
     defer { IOObjectRelease(iterator) }
     var best: GPUReading?
+    var allKnown = true
     while true {
       let service = IOIteratorNext(iterator)
       if service == 0 { break }
@@ -96,9 +100,12 @@ struct GPUReading {
         ?? ((property("GPUConfigurationVariable") as? [String: Any])?["num_cores"] as? NSNumber)?
         .intValue
       let reading = GPUReading(stats: stats, count: count, name: property("model") as? String)
+      allKnown = allKnown && reading.load != nil
       if best == nil || (reading.load ?? -1) > (best?.load ?? -1) { best = reading }
     }
-    return best ?? GPUReading()
+    var result = best ?? GPUReading()
+    result.allDevicesKnown = best != nil && allKnown
+    return result
   }
 }
 
@@ -171,7 +178,7 @@ struct TaskRow: Identifiable {
 }
 // proc_taskinfo reports CPU time in the kernel's absolute time units.
 // Rosetta exposes a virtual 1:1 mach_timebase_info, so use the hardware frequency there.
-private let nsPerCPUTick: Double = {
+let nsPerCPUTick: Double = {
   #if arch(x86_64)
     var frequency: UInt64 = 0
     var length = MemoryLayout<UInt64>.size
@@ -229,10 +236,11 @@ struct Frame {
   let cpuCores: [Double?]
   let gpu: GPUReading
   let tasks: [TaskRow]
+  let disk: DiskFrame
   let warning: String
   init(
     _ points: [Sample], tasks: [TaskRow] = [], failed: Bool = false, cpuCores: [Double?] = [],
-    gpu: GPUReading = GPUReading(), swap: SwapUsage? = nil
+    gpu: GPUReading = GPUReading(), swap: SwapUsage? = nil, disk: DiskFrame = .empty
   ) {
     let last = points.last ?? Sample(date: Date(), values: [])
     sample = last
@@ -244,6 +252,7 @@ struct Frame {
     self.cpuCores = cpuCores
     self.gpu = gpu
     self.tasks = tasks
+    self.disk = disk
     warning = failed ? tr("历史读写异常", "History error") : ""
   }
 }
@@ -254,7 +263,9 @@ final class Monitor: ObservableObject {
   let chip = MTLCreateSystemDefaultDevice()?.name ?? "Mac"
   let queue = DispatchQueue(label: "monitor", qos: .utility)
   let reader = Reader()
+  let optimizer: Optimizer
   private var coreReader = CoreReader()
+  private var diskReader = DiskIOReader()
   let history: History
   @Published private(set) var seconds = Preferences.interval(
     UserDefaults.standard.integer(forKey: Preferences.intervalKey))
@@ -267,6 +278,7 @@ final class Monitor: ObservableObject {
   private let persist: Bool
   init(persist: Bool = true, run: Bool = true) {
     self.persist = persist
+    optimizer = Optimizer(observeWorkspace: run)
     history = History(
       URL.applicationSupportDirectory.appending(path: "OhMyMac/history.json"), readOnly: !persist)
     guard run else { return }
@@ -295,6 +307,8 @@ final class Monitor: ObservableObject {
     guard !busy else { return }
     busy = true
     let includeTasks = visible
+    let idleApps = optimizer.capture()
+    let measureSwap = optimizer.needsMeasurement
     let cadence = seconds
     let limit = Double(cadence) + 2.5
     queue.async { [self] in
@@ -313,14 +327,24 @@ final class Monitor: ObservableObject {
           ram > physical ? nil : 100 * Double(ram) / Double(physical),
         ], cadence: cadence)
       history.append(point)
+      let monotonic = ProcessInfo.processInfo.systemUptime
+      let idle = idleApps.compactMap { app -> IdleObservation? in
+        var raw = IdleProbe()
+        guard readIdleProbe(app.pid, &raw) != 0 else { return nil }
+        return IdleObservation(app: app, metrics: raw)
+      }
       let list = includeTasks ? reader.tasks(reset: reset, limit: limit) : []
+      let swap = (includeTasks || !idleApps.isEmpty || measureSwap) ? SwapUsage.read() : nil
+      let disk = includeTasks ? diskReader.read(date: date, limit: limit, reset: reset) : DiskFrame.empty
       let snapshot =
         includeTasks
         ? Frame(
           history.points, tasks: list, failed: history.failed, cpuCores: cores, gpu: gpu,
-          swap: SwapUsage.read())
+          swap: swap, disk: disk)
         : nil
       DispatchQueue.main.async { [self] in
+        optimizer.observe(idle, point: point, swap: swap, gpuForIdle: gpu.idleLoad, monotonic: monotonic,
+          reset: reset, cadence: cadence)
         onSample?(point)
         if let snapshot { frame = snapshot }
         busy = false

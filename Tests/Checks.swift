@@ -17,14 +17,21 @@ import AppKit
     let handle = try FileHandle(forWritingTo: file)
     try handle.truncate(atOffset: 100 << 20)
     try fm.createSymbolicLink(at: temp.appending(path: "alias"), withDestinationURL: file)
+    let fresh = FinderScan()
+    fresh.scan(temp, .downloads)
+    precondition(fresh.items.isEmpty)
+    try fm.setAttributes([.creationDate: now.addingTimeInterval(-100 * 86400),
+      .modificationDate: now.addingTimeInterval(-100 * 86400)], ofItemAtPath: file.path)
     let scan = FinderScan()
     scan.scan(temp, .downloads)
     precondition(scan.items.count == 1 && scan.items[0].url.path == file.path)
     let result = scan.items[0]
     precondition(result.unchanged())
+    precondition(Cleaner.automatic([result]).isEmpty)
     try handle.truncate(atOffset: 20 << 20)
     try handle.close()
     precondition(!result.unchanged())
+    try fm.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
     let recent = FinderScan()
     recent.scan(temp, .attachments)
     precondition(recent.items.isEmpty)
@@ -75,10 +82,26 @@ import AppKit
     cache.browserRunning = { _ in false }
     cache.scan(temp, .cache)
     precondition(cache.items.count == 1 && cache.items.first?.source == tr("缓存", "Cache"))
+    precondition(Cleaner.automatic([result, cache.items[0]]).map(\.id) == [cache.items[0].id])
     precondition(
       cache.items[0].tip.contains(tr("重新下载", "rebuildable")) && !cache.items[0].unchanged())
     try Data().write(to: cacheDir.appending(path: "important.txt"))
     precondition(cache.cacheSize(cacheDir) == nil)
+    // A changed cache identity/layout must never be permanently removed.
+    do { try QuickCacheRemoval.remove(cache.items[0], approvedRoot: temp, isRunning: { _ in false }); preconditionFailure("Unknown content accepted") }
+    catch { precondition(fm.fileExists(atPath: cacheDir.appending(path: "important.txt").path)) }
+    try fm.removeItem(at: cacheDir.appending(path: "important.txt"))
+    let validCache = FinderScan()
+    validCache.browserRunning = { _ in false }
+    validCache.scan(temp, .cache)
+    precondition(validCache.items.count == 1)
+    do { try QuickCacheRemoval.remove(validCache.items[0], approvedRoot: temp, isRunning: { _ in true }); preconditionFailure("Active browser accepted") }
+    catch { precondition(fm.fileExists(atPath: cacheDir.path)) }
+    do { try QuickCacheRemoval.remove(result, approvedRoot: temp, isRunning: { _ in false }); preconditionFailure("Personal file accepted") }
+    catch { precondition(fm.fileExists(atPath: file.path)) }
+    try QuickCacheRemoval.remove(validCache.items[0], approvedRoot: temp, isRunning: { _ in false })
+    precondition(!fm.fileExists(atPath: cacheDir.path) && fm.fileExists(atPath: file.path))
+    print("PASS Quick Clean permanent removal of isolated rebuildable fixture only; unknown, running and personal files rejected")
     let partial = temp.appending(path: "large.crdownload")
     try Data().write(to: partial)
     let partialHandle = try FileHandle(forWritingTo: partial)
@@ -87,7 +110,7 @@ import AppKit
     let check = FinderScan()
     check.scan(temp, .downloads)
     precondition(!check.items.contains { $0.url.path == partial.path })
-    precondition(result.source == tr("下载", "Downloads") && result.note.contains("100 MiB"))
+    precondition(result.source == tr("下载", "Downloads") && !result.note.isEmpty)
     print(
       "PASS six-month cutoff, active/unknown apps, stale attachments, HTTP cache allowlist, partial downloads"
     )
@@ -100,6 +123,7 @@ import AppKit
     precondition(!cleaner.busy)
     print("PASS history, file thresholds, symlink exclusion, identity, selection, trash scope")
     try regression(temp)
+    networkRegression()
     var reader = CoreReader()
     let initial = reader.read()
     precondition(!initial.isEmpty && initial.allSatisfy { $0 == nil })

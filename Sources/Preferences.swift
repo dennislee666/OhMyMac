@@ -22,8 +22,8 @@ enum Preferences {
   }
   static var version: String {
     let info = Bundle.main.infoDictionary
-    let release = info?["CFBundleShortVersionString"] as? String ?? "1.5.1"
-    let build = info?["CFBundleVersion"] as? String ?? "8"
+    let release = info?["CFBundleShortVersionString"] as? String ?? "1.6.0"
+    let build = info?["CFBundleVersion"] as? String ?? "9"
     return "\(release) (\(build))"
   }
 }

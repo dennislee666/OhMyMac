@@ -1,8 +1,8 @@
-# OhMyMac 1.5.1
+# OhMyMac 1.6.0
 
 原生 macOS 菜单栏应用，支持 macOS 13 Ventura 及以上的 Apple 芯片与 Intel Mac。SwiftUI、AppKit 和一个用于读取 Mach、libproc 统计的 C 接口，无第三方依赖。
 
-OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. View per-core CPU bars, GPU activity, ten hours of memory history and current swap usage. Inspect processes and review cleanup suggestions in English or Chinese.
+OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. View per-core CPU bars, GPU activity, ten hours of memory history, current swap usage and disk capacity/real physical I/O. Inspect processes, monitor physical/active virtual network interfaces, and review cleanup suggestions in English or Chinese.
 
 ## 快速开始 / Quick start
 
@@ -17,18 +17,18 @@ cd OhMyMac
 open OhMyMac.app
 ```
 
-The build creates a locally signed Universal 2 app. No administrator privileges are needed for monitoring. Click the apple in the menu bar to reopen the dashboard. Cleanup requires selection and confirmation. Per-process GPU percentages depend on driver support.
+The build creates a locally signed Universal 2 app. No administrator privileges are needed for monitoring. Click the apple in the menu bar to reopen the dashboard. Manual file cleanup requires selection and confirmation; Quick Clean permanently removes only validated rebuildable web caches. Per-process GPU percentages depend on driver support.
 
 ## 开始使用
 
 首次启动显示监控面板。关闭或最小化窗口后仍记录整机趋势。点击菜单栏中左右各缺一口的苹果，即可重新打开面板。右上角的省略号菜单可以彻底退出。菜单栏位置由 macOS 管理。应用不会自行添加登录项。
 
 - **菜单栏** 平时图标跟随系统明暗。鼠标悬停可查看 CPU、GPU 和内存读数。任一可用指标达到阈值时，苹果图标闪红并在提示中列出高负载资源。默认达到 90% 提醒，触发项降至 85% 以下后恢复。设置里可选择 80%、85%、90% 或 95%，恢复线始终低 5 个百分点。点击「预览 4 秒」可检查效果，不改变采样数据。开启 macOS「减少动态效果」时红色常亮。
-- **监控** 默认每 3 秒刷新。三张卡片都显示最近 60 秒的实时走势。下方分别显示 CPU 逻辑核心柱状图、GPU 负载柱状图和过去 10 小时的内存曲线。核心数来自当前设备，核心较多时可横向滚动，把指针移到柱子上查看精确占比。每次采样都保留，约每 30 秒批量写入 `~/Library/Application Support/OhMyMac/history.sqlite3`，正常退出时补写。旧版 history.json 仅作历史输入，保留原文件。首次运行、睡眠或退出期间没有采样的区间留空。仅持久化整机统计。
+- **监控** 默认每 3 秒刷新。CPU、GPU、内存三张卡片都显示最近 60 秒的实时走势，新增第四张磁盘卡片显示本地容量与独立的最近 60 秒 I/O 读写趋势。下方分别显示 CPU 逻辑核心柱状图、GPU 负载柱状图和过去 10 小时的内存曲线。核心数来自当前设备，核心较多时可横向滚动，把指针移到柱子上查看精确占比。每次采样都保留，约每 30 秒批量写入 `~/Library/Application Support/OhMyMac/history.sqlite3`，正常退出时补写。旧版 history.json 仅作历史输入，保留原文件。首次运行、睡眠或退出期间没有采样的区间留空。仅持久化整机统计。
 - **信息** 后台读取机型、CPU、核心、物理内存、GPU、系统构建与内核、内置物理硬盘以及启动数据卷容量。物理硬盘和 APFS 共享空间的统计范围不同。无可靠整机生产日期时显示无法获取。
 - **程序** 按名称或 PID 搜索。点击 CPU、GPU、内存列标题切换排序，再次点击反转顺序。程序页每行按整机总资源显示 0–100% 占用条，数字位于条内。CPU 为单核口径除以逻辑核心总数，内存为 RSS 除以物理总量，同时显示实际容量。搜索不会改变分母。进程 GPU 占比为零或没有可信读数时只显示浅灰色 `--`。排序使用未舍入的占比，缺测排在最后。监控页的简版排行仍按列最大值缩放。按进程列出，辅助进程单独计算。选择当前用户的进程后可以请求退出或强制退出，两者均需确认。操作前核对 PID、启动时间、用户，排除自身和 PID 1。图形应用通过 NSRunningApplication 请求退出，其他进程使用 SIGTERM 或 SIGKILL。进程可以拒绝普通退出，强制退出可能导致未保存的工作丢失。
 - **设置** 采样间隔 3–10 秒，立即生效并保留。默认跟随系统，中文系统使用中文，其他系统使用英文。也可选择中文或 English，页面底部显示版本号。
-- **清理** 点击开始扫描。按大小汇总各来源，每行显示来源、路径、原因和大小，悬停查看处理建议。切换分类会清除选择。放大镜可在访达中定位。逐项勾选后，在确认窗口核对完整路径。文件或目录身份变化、应用仍在运行或权限不足时可能跳过，详情会列出失败项。目录操作包含所有子项，扫描无法保证检测到深层子项的每一次变化。处理前请先退出相关应用。
+- **磁盘** 顶部显示本地独立容量池的已用、剩余、总量与占用率，可查看每块物理盘与单独列出的网络卷。点击开始扫描。按大小汇总各来源，每行显示来源、路径、原因和大小，悬停查看处理建议。切换分类会清除选择。放大镜可在访达中定位。逐项勾选后，在确认窗口核对完整路径。文件或目录身份变化、应用仍在运行或权限不足时可能跳过，详情会列出失败项。目录操作包含所有子项，扫描无法保证检测到深层子项的每一次变化。处理前请先退出相关应用。
 
 ## 扫描范围和权限
 
@@ -36,13 +36,14 @@ The build creates a locally signed Universal 2 app. No administrator privileges 
 | --- | --- |
 | 缓存 | 仅检查用户 Library/Caches 下已退出的 Chrome、Edge、Brave、Chromium 和 Vivaldi 标准配置的 Cache/Cache_Data。只列出可重建网页缓存，至少 100 MiB，含未知文件或符号链接则跳过。首次加载可能变慢或需重新下载 |
 | 应用 | /Applications 与 ~/Applications。只列出 Spotlight 记录显示超过 6 个月未用且未运行的程序。只移除应用包，保留个人数据与偏好设置 |
-| 大文件 | ~/Downloads 内至少 100 MiB 的普通文件，排除隐藏项和常见下载临时文件 |
+| 旧下载 | ~/Downloads 内至少 100 MiB、超过 90 天且无近期使用记录的普通文件，排除隐藏项和常见下载临时文件 |
+| 闲置大文件 | ~/Desktop、~/Documents、~/Movies、~/Music、~/Pictures 内至少 100 MiB、Spotlight 记录超过 90 天未打开且未修改的普通文件 |
 | 大附件 | 用户 Library 下 Messages/Attachments、Mail 内的 Attachments、Apple Mail 容器 Mail Downloads，至少 10 MiB 且超过 90 天未修改 |
 | 废纸篓 | 主目录 ~/.Trash 的直接子项。可全选再确认永久删除。外接盘独立废纸篓不在范围内 |
 
 扫描仅读取，不默认选择。普通项目由 macOS 移到废纸篓，可在访达中恢复。只有已在废纸篓中的项目可在再次确认后永久删除，禁止与普通项目混选。移动到废纸篓本身不会立即释放磁盘空间。大小为估算值，稀疏文件、共享块和权限均会影响结果。跳过符号链接和顶层 .DS_Store。自定义缓存、受保护目录、第三方聊天软件附件等可能无法发现。缓存可能含离线内容，删除附件可能导致原应用无法再访问。
 
-无需为基础监控授予完全磁盘访问权限。扫描时按系统提示授权下载目录等位置。若需扫描受保护的邮件、信息或废纸篓，可从清理页进入系统设置 → 隐私与安全性 → 完全磁盘访问权限，手动添加并开启 OhMyMac，退出后重新打开再扫描。也可随时在同一位置撤销。此权限范围很广，仅在确有需要时开启。应用不保存密码、不安装 root 服务。受所有权或系统保护限制的项目仍可能无法处理。
+无需为基础监控授予完全磁盘访问权限。扫描时按系统提示授权下载目录等位置。若需扫描受保护的邮件、信息或废纸篓，可从磁盘页进入系统设置 → 隐私与安全性 → 完全磁盘访问权限，手动添加并开启 OhMyMac，退出后重新打开再扫描。也可随时在同一位置撤销。此权限范围很广，仅在确有需要时开启。应用不保存密码、不安装 root 服务。受所有权或系统保护限制的项目仍可能无法处理。
 
 ## 指标口径
 
@@ -74,3 +75,19 @@ codesign --verify --strict --verbose OhMyMac.app
 本项目采用 [MIT 许可证](LICENSE)。请在分发时保留版权及许可声明。
 
 Licensed under the [MIT License](LICENSE).
+
+
+## 1.6.0 资源优化与磁盘 / Optimize and Disk
+
+- **一键资源优化 / One-click Optimize:** 默认不选。只推荐在本次 OhMyMac 运行期间连续至少 30 分钟隐藏、未激活、无子进程、无磁盘读写增长、CPU ≤ 单核 0.5%、整机 GPU ≤ 3% 的明确支持的普通 GUI 应用；任何缺测、睡眠、活动、进程身份变更均中断证据。有些闲置应用因数据不足不会推荐。终端、开发、远程访问、浏览器等不在自动退出建议范围。用户核对选择并确认，然后重新验证，以正常退出请求处理，绝不强制退出。应用可能提示保存内容。显示真实 CPU/GPU/内存/Swap 前后读数，内存缓存和 Swap 由 macOS 管理，不强制清除。
+- **磁盘 / Disk:** 从 diskutil 的物理磁盘与 APFS 容量池核对所属关系，APFS 多卷共享容量只计一次；不将网络卷、磁盘镜像重复计入本地总量。无法核实独立容量或按物理盘分配共享池时显示不可用。网络 SMB/NFS/AFP/WebDAV 使用系统缓存挂载容量，独立列出，不报告远端物理 I/O。IOKit IOBlockStorageDriver 的真实累计读写字节差分为十进制 MB/s；首帧、缺测、计数重置、驱动变更、长采样间隔不填零。监控卡可切换各本地磁盘，磁盘页可展开各盘明细。物理 I/O 包含系统所有访问，容量池可能不同于设备标称容量。
+- **一键清理 / Quick clean:** 用户点击只扫描并永久删除严格识别、已关闭浏览器的可重建 HTTP 缓存（同目录原子隔离后重新验证），任何未知文件布局、链接、运行中浏览器跳过；不会清空废纸篓，不碰个人文件、登录态、设置。显示处理结果和启动数据卷实际可用空间前后读数；其他系统活动会影响读数，手动移入废纸篓不等于已释放磁盘。
+- **手选建议 / Manual review:** Downloads ≥100 MiB，超过 90 天且无近期打开/修改记录（优先 Spotlight 最后使用、加入时间；缺失时标明创建/修改时间，不能称未使用）；桌面、文稿、影片、音乐、图片目录普通大文件 ≥100 MiB，须有超过90天的 Spotlight 最后打开记录且无近期修改；已退出应用须有超过6个月的 Spotlight 最后使用记录。明确显示原因；默认不选，确认后移入废纸篓，清空需另行明确选择并独立确认。
+- Metadata or kernel readings that cannot be verified are treated as unknown, never zero or unused. The optimization recommendations are not persistent and are not a guarantee of reclaimable memory; review open documents before confirming.
+
+
+## 网络 / Network
+
+- 每个实际以太网、Wi-Fi 网卡与活动虚拟网卡/隧道显示系统设备名、类型、IPv4/IPv6、下载/上传速率以及最近 60 秒走势。物理类型由 SystemConfiguration 识别，不假设 en0 的类型。局域网地址与隧道地址独立展示，隧道不一定代表 VPN。环回及无地址/近期流量的虚拟接口不列出。
+- 从系统 64 位接口累计字节计算 Rx/Tx 十进制 MB/s；总量只合计活动物理网卡，避免通过隧道/桥接重复计数。驱动提供的连接速率与瞬时吞吐分别显示；无法读取时显示缺测。断线、重出现、计数重置、时间间隔过长不填零。
+- 公网出口 IPv4/IPv6 仅在用户点击查询时 via HTTPS 请求 ipify.org，服务会看到请求源地址；不传本地地址、网卡信息、用户文件，不在后台查询。出口可能随 VPN/分流而变，只代表本次请求。回归不实际访问公网查询服务。

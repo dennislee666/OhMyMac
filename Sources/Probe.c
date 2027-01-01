@@ -3,6 +3,8 @@
 #include <mach/mach.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/resource.h>
+#include <errno.h>
 static uint64_t birth(struct proc_bsdinfo *b) {
   return b->pbi_start_tvsec * 1000000 + b->pbi_start_tvusec;
 }
@@ -108,4 +110,44 @@ int readCoreTicks(CoreTicks *out, int capacity) {
   vm_deallocate(mach_task_self(), (vm_address_t)info,
                 length * sizeof(integer_t));
   return written;
+}
+
+int readIdleProbe(int pid, IdleProbe *out) {
+  struct proc_taskallinfo info;
+  struct rusage_info_v2 usage;
+  if (pid <= 1 || pid == getpid() ||
+      proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, &info, sizeof info) != sizeof info ||
+      info.pbsd.pbi_uid != getuid() ||
+      proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&usage) != 0)
+    return 0;
+  int child;
+  errno = 0;
+  int n = proc_listchildpids(pid, &child, sizeof child);
+  if (n < 0 || (n == 0 && errno != 0) || !sameProcess(pid, birth(&info.pbsd))) return 0;
+  *out = (IdleProbe){birth(&info.pbsd), info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
+    info.ptinfo.pti_resident_size, usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten, n};
+  return 1;
+}
+
+int processPrefixRunning(const char *prefix) {
+  if (!prefix || !*prefix) return 1;
+  int ids[8192];
+  int n = proc_listallpids(ids, sizeof ids);
+  if (n <= 0 || n >= 8192) return 1; // unknown/truncated process inventory fails closed
+  size_t len = strlen(prefix);
+  for (int i = 0; i < n; i++) {
+    struct proc_bsdinfo info;
+    if (ids[i] <= 1 || proc_pidinfo(ids[i], PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info ||
+        info.pbi_uid != getuid()) continue;
+    char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+    const char *name = path;
+    if (proc_pidpath(ids[i], path, sizeof path) > 0 && strrchr(path, '/')) {
+      name = strrchr(path, '/') + 1;
+    } else if (proc_name(ids[i], path, sizeof path) <= 0) {
+      name = info.pbi_comm;
+    }
+    if (strncmp(name, prefix, len) == 0 && (name[len] == '\0' || name[len] == ' ' || name[len] == '.'))
+      return 1;
+  }
+  return 0;
 }
