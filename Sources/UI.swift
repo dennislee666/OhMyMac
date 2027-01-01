@@ -16,6 +16,8 @@ extension View {
     font(.system(size: size, weight: .medium, design: .monospaced))
   }
 }
+enum PreviewEntry { case diagnose, optimize, cleanup, diskAnalysis, health }
+
 struct ProcessList: View {
   @ObservedObject var model: Monitor
   let compact: Bool
@@ -27,7 +29,6 @@ struct ProcessList: View {
   @State private var pending: TaskRow?
   @State private var force = false
   @State private var notice = ""
-  @State private var showDiagnosis = false
   private let capacity = MachineCapacity.current
   var rows: [TaskRow] {
     model.tasks.filter {
@@ -65,10 +66,9 @@ struct ProcessList: View {
         Text(compact ? tr("资源占用排行", "Top processes") : tr("运行中的进程", "Running processes")).font(
           .headline)
         Text("\(model.tasks.count)").code().foregroundColor(muted)
+        if compact && !model.warning.isEmpty { Text(model.warning).font(.caption).foregroundColor(ThemeColors.warning) }
         Spacer()
         if compact {
-          Button(tr("一键诊断", "Diagnose")) { showDiagnosis = true }.buttonStyle(.borderedProminent).tint(colors[1])
-          Button(tr("一键优化", "Optimize")) { tab = 5 }.buttonStyle(.borderedProminent).tint(mint)
           Button(tr("全部程序  →", "All processes  →")) { tab = 1 }.buttonStyle(.plain).foregroundColor(
             mint)
         } else {
@@ -197,9 +197,7 @@ struct ProcessList: View {
             "\(row.name) · PID \(row.pid)\n未保存的数据可能丢失。",
             "\(row.name) · PID \(row.pid)\nUnsaved changes may be lost."))
       }
-      .sheet(isPresented: $showDiagnosis) {
-        DiagnosisView(model: model).frame(width: 850, height: 590).background(panelColor)
-      }
+
   }
 }
 
@@ -248,8 +246,6 @@ struct CleanupView: View {
   @State private var hovered: Candidate?
   @State private var confirm = false
   @State private var showDetails = false
-  @State private var showDisks = false
-  @State private var showAttribution = false
   @ObservedObject var attribution: StorageAttributionModel
   var filtered: [Candidate] { cleaner.items.filter { kind == nil || $0.kind == kind } }
   func category(_ k: Kind?) -> some View {
@@ -279,25 +275,14 @@ struct CleanupView: View {
           Label(tr("本地磁盘容量", "Local disk capacity"), systemImage: "internaldrive").font(.headline).foregroundColor(mint)
           Spacer()
           Text(tr("本机磁盘 · 网络盘单列", "Local drives · network shown separately")).font(.caption).foregroundColor(muted)
-          Button(tr("空间分析", "Space analysis")) { showAttribution = true }
-            .buttonStyle(.borderedProminent).tint(mint)
-            .help(tr("查看哪些目录占用了磁盘空间，仅分析不删除。", "See which folders are using disk space; analysis only."))
-          Button(tr("各磁盘详情", "All disks")) { showDisks = true }
+
         }
         DiskWideCapacity(volume: model.frame.disk.usage)
         if let report = attribution.report, report.rootReadable {
           Text(tr("最近空间分析：已查明 \(size(report.allocatedBytes))" + (report.cancelled ? "（部分结果）" : ""), "Last analysis: \(size(report.allocatedBytes)) accounted for" + (report.cancelled ? " (partial)" : "")))
             .font(.caption2).foregroundColor(muted)
         }
-      }.padding(12).card().sheet(isPresented: $showDisks) {
-        VStack {
-          DiskOverview(disk: model.frame.disk)
-          Button(tr("关闭", "Close")) { showDisks = false }.keyboardShortcut(.cancelAction)
-        }.padding(15).frame(width: 850, height: 530)
-      }.sheet(isPresented: $showAttribution) {
-        StorageAttributionView(model: attribution, scanAllowed: !cleaner.busy && !model.optimizer.busy,
-          close: { showAttribution = false }).frame(width: 850, height: 575)
-      }
+      }.padding(12).card()
       HStack {
         Text(tr("存储清理", "Storage cleanup")).font(.title2.bold())
         Text(cleaner.status).foregroundColor(muted)
@@ -311,13 +296,9 @@ struct CleanupView: View {
           tr(
             "按需在系统设置里添加 OhMyMac，重启后重新扫描。",
             "Add OhMyMac in System Settings if needed, relaunch and scan again."))
-        Button(tr("一键清理", "Quick clean")) { cleaner.quickClean() }
-          .buttonStyle(.borderedProminent).tint(mint)
-          .disabled(cleaner.busy || model.optimizer.busy)
-          .help(tr("仅永久清除已退出浏览器的安全可重建网页缓存，不清空垃圾箱。", "Permanently removes only verified rebuildable caches of closed browsers; never empties Trash."))
-        Button(cleaner.scanning ? tr("取消扫描", "Stop scan") : tr("开始扫描", "Scan")) {
-          if cleaner.scanning { cleaner.cancel() } else { cleaner.start() }
-        }.buttonStyle(.borderedProminent).tint(mint).disabled((cleaner.busy && !cleaner.scanning) || model.optimizer.busy)
+        if cleaner.scanning {
+          Button(tr("停止", "Stop")) { cleaner.cancel() }
+        }
       }
       if !cleaner.spaceReport.isEmpty { Text(cleaner.spaceReport).font(.caption).foregroundColor(muted).frame(maxWidth: .infinity, alignment: .leading) }
       HStack {
@@ -435,28 +416,58 @@ struct CleanupView: View {
 struct Dashboard: View {
   @ObservedObject var model: Monitor
   @StateObject private var cleaner: Cleaner
-  @StateObject private var attribution = StorageAttributionModel()
+  @StateObject private var attribution: StorageAttributionModel
+  @ObservedObject private var egress: EgressModel
+  @ObservedObject private var optimizer: Optimizer
+  @StateObject private var startup: StartupModel
+  @StateObject private var hardware: HardwareModel
+  @State private var showDiagnosis = false
+  @State private var showOptimize = false
+  @State private var showDisks = false
+  @State private var showAttribution = false
+  @State private var showHealth = false
+  private var cleanupAllowed: Bool {
+    !cleaner.busy && !optimizer.busy && !optimizer.scanning && !attribution.scanning
+  }
+  private var analysisAllowed: Bool { !cleaner.busy && !optimizer.busy && !optimizer.scanning }
+  private var optimizationAllowed: Bool { !cleaner.busy && !attribution.scanning }
+  private func openDiagnosis() { showDiagnosis = true }
+  private func openHealth() { showHealth = true }
+  private func openOptimization() { if optimizationAllowed { showOptimize = true } }
+  private func openCleanup() { if cleanupAllowed { cleaner.quickClean() } }
+  private func openAnalysis() {
+    guard analysisAllowed else { return }
+    showAttribution = true
+    attribution.start()
+  }
   @AppStorage(Preferences.languageKey) private var language = "auto"
   @AppStorage(Preferences.themeKey) private var themeChoice = ThemeMode.dark.rawValue
   let onThemeChange: (ThemeMode) -> Void
+  private let previewEntry: PreviewEntry?
   @State private var tab: Int
-  init(model: Monitor, initialTab: Int = 0, cleaner: Cleaner? = nil, onThemeChange: @escaping (ThemeMode) -> Void = { _ in }) {
+  init(model: Monitor, egress: EgressModel, initialTab: Int = 0, cleaner: Cleaner? = nil, attribution: StorageAttributionModel? = nil, previewEntry: PreviewEntry? = nil, startup: StartupModel? = nil, onThemeChange: @escaping (ThemeMode) -> Void = { _ in }) {
     self.onThemeChange = onThemeChange
+    self.egress = egress
+    self.optimizer = model.optimizer
+    _startup = StateObject(wrappedValue: startup ?? StartupModel())
+    _hardware = StateObject(wrappedValue: HardwareModel())
+    self.previewEntry = previewEntry
     _cleaner = StateObject(wrappedValue: cleaner ?? Cleaner())
+    _attribution = StateObject(wrappedValue: attribution ?? StorageAttributionModel())
     self.model = model
     _tab = State(initialValue: initialTab)
   }
   var body: some View {
-    VStack(spacing: 14) {
+    VStack(spacing: 12) {
       header
       if tab == 0 {
         GeometryReader { area in
           // Reserve room for five rows when possible. Let the ranking scroll on short screens.
-          let height = min(448, max(348, area.size.height - 14 - 278))
+          let height = min(448, max(336, area.size.height - 14 - 235))
           VStack(spacing: 14) {
             HStack(spacing: 14) {
               ForEach(0..<3) { i in Metric(model: model, index: i, height: height) }
-              DiskMetric(model: model, tab: $tab)
+              DiskMetric(model: model, tab: $tab, height: height)
             }.frame(height: height)
             ProcessList(model: model, compact: true, tab: $tab)
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -466,63 +477,129 @@ struct Dashboard: View {
       } else if tab == 2 {
         CleanupView(cleaner: cleaner, model: model, attribution: attribution)
       } else if tab == 3 {
-        Information(model: model)
+        NetworkView(egress: egress, monitorVisible: model.visible, visibilityChanges: model.$visible.eraseToAnyPublisher())
       } else if tab == 4 {
-        SettingsPage(model: model, language: $language, theme: $themeChoice)
+        StartupView(model: startup)
       } else if tab == 5 {
-        OptimizeView(optimizer: model.optimizer, cleanupBusy: cleaner.busy)
-      } else if tab == 6 {
-        NetworkView(monitorVisible: model.visible, visibilityChanges: model.$visible.eraseToAnyPublisher())
+        Information(hardware: hardware)
       } else {
-        StartupView()
+        SettingsPage(model: model, language: $language, theme: $themeChoice)
       }
     }.padding(18).frame(minWidth: 920, minHeight: 660).background(panelColor).foregroundColor(ThemeColors.label)
     .tint(mint).preferredColorScheme(ThemeMode.resolved(themeChoice).colorScheme)
     .onChange(of: themeChoice) { value in onThemeChange(ThemeMode.resolved(value)) }
     .environment(\.locale, Locale(identifier: Preferences.chinese(language) ? "zh-Hans" : "en"))
     .id(language)
-  }
-  var header: some View {
-    HStack {
-      Image(nsImage: AppleMark.normal).resizable().frame(width: 23, height: 23).foregroundColor(
-        mint)
-      Text("OhMyMac").font(.system(size: 20, weight: .bold, design: .rounded))
-      Spacer()
-      tabs
-      Spacer()
-      Circle().fill(mint).frame(width: 7, height: 7).shadow(color: mint, radius: 4)
-      Text(
-        model.warning.isEmpty
-          ? tr("实时采样 · \(model.seconds) 秒", "Live · \(model.seconds) s") : model.warning
-      ).font(.caption).foregroundColor(
-        muted)
-      Menu {
-        Button(tr("退出 OhMyMac", "Quit OhMyMac")) { NSApp.terminate(nil) }.keyboardShortcut("q")
-      } label: {
-        Image(systemName: "ellipsis.circle")
-      }.menuStyle(.borderlessButton).fixedSize()
+    .onAppear {
+      if previewEntry == .diagnose { DispatchQueue.main.async { openDiagnosis() } }
+      if previewEntry == .health { DispatchQueue.main.async { openHealth() } }
+      if previewEntry == .optimize { DispatchQueue.main.async { openOptimization() } }
+      if previewEntry == .cleanup { DispatchQueue.main.async { openCleanup() } }
+      if previewEntry == .diskAnalysis { DispatchQueue.main.async { openAnalysis() } }
+    }
+    .sheet(isPresented: $showDiagnosis) {
+      DiagnosisView(model: model, fixture: previewEntry == .diagnose ? DiagnosisInputs(pressure: .warning, startup: VolumeUsage(capacity: 245_000_000_000, available: 8_000_000_000, format: "APFS"), measuredAt: model.frame.sample.date) : nil).frame(width: 850, height: 590).background(panelColor)
+    }.sheet(isPresented: $showOptimize) {
+      OptimizeView(optimizer: optimizer, cleanupBusy: !optimizationAllowed,
+        close: { showOptimize = false }).padding(18).frame(width: 850, height: 590)
+        .background(panelColor).foregroundColor(ThemeColors.label)
+    }.sheet(isPresented: $showDisks) {
+      VStack {
+        DiskOverview(disk: model.frame.disk)
+        Button(tr("关闭", "Close")) { showDisks = false }.keyboardShortcut(.cancelAction)
+      }.padding(15).frame(width: 850, height: 530)
+    }.sheet(isPresented: $showAttribution) {
+      StorageAttributionView(model: attribution, scanAllowed: analysisAllowed,
+        close: { showAttribution = false }).frame(width: 850, height: 575)
+    }.sheet(isPresented: $showHealth) {
+      VStack(spacing: 0) {
+        DeviceHealthView(model: model, fixture: previewEntry == .health)
+        Button(tr("关闭", "Close")) { showHealth = false }.keyboardShortcut(.cancelAction).padding(10)
+      }.frame(width: 850, height: 590).background(panelColor)
     }
   }
-  var tabs: some View {
-    HStack(spacing: 4) {
-      ForEach(0..<8) { i in
+  func operationButtons(compact: Bool) -> some View {
+    HStack(spacing: compact ? 5 : 8) {
+      switch tab {
+      case 0:
+        Button(tr("一键诊断", compact ? "Diagnose" : "One-click Diagnosis"), action: openDiagnosis)
+          .buttonStyle(.borderedProminent).tint(colors[1]).accessibilityIdentifier("ohmymac.diagnosis")
+          .accessibilityLabel(tr("一键诊断", "One-click Diagnosis"))
+        Button(tr("一键优化", compact ? "Optimize" : "One-click Optimize"), action: openOptimization)
+          .buttonStyle(.borderedProminent).tint(mint).disabled(!optimizationAllowed).accessibilityIdentifier("ohmymac.optimize")
+          .accessibilityLabel(tr("一键优化", "One-click Optimize"))
+      case 2:
+        Button { showDisks = true } label: { Image(systemName: "list.bullet.rectangle") }
+          .accessibilityLabel(tr("各磁盘详情", "All disks")).help(tr("各磁盘详情", "All disks"))
+        Button(tr("一键清理", compact ? "Cleanup" : "One-click Cleanup"), action: openCleanup)
+          .buttonStyle(.borderedProminent).tint(mint).disabled(!cleanupAllowed)
+          .accessibilityIdentifier("ohmymac.cleanup").accessibilityLabel(tr("一键清理", "One-click Cleanup"))
+          .help(tr("扫描并自动删除严格验证的已退出浏览器缓存；其余项目须核对确认。", "Scans and removes only verified closed-browser caches; other items require review and confirmation."))
+        Button(tr("磁盘分析", compact ? "Analyze" : "Disk Analysis"), action: openAnalysis)
+          .buttonStyle(.borderedProminent).tint(colors[1]).disabled(!analysisAllowed)
+          .accessibilityIdentifier("ohmymac.diskAnalysis").accessibilityLabel(tr("磁盘分析", "Disk Analysis"))
+          .help(tr("查看哪些目录占用了磁盘空间，仅分析不删除。", "See which folders are using disk space; analysis only."))
+      case 3:
+        Button(egress.loading ? tr("查询中…", "Checking…") : tr("刷新公网 IP", compact ? "Refresh IP" : "Refresh public IP")) { egress.refresh() }
+          .disabled(egress.loading).accessibilityLabel(tr("刷新公网 IP", "Refresh public IP"))
+      case 4:
+        Button(tr("重新读取", "Refresh")) { startup.refresh() }.disabled(startup.scanning)
+        Button(tr("打开登录项设置", compact ? "Login Items" : "Open Login Items")) { StartupView.openLoginItems(fixture: startup.fixture) }
+          .buttonStyle(.borderedProminent).tint(mint).accessibilityLabel(tr("打开登录项设置", "Open Login Items"))
+      case 5:
+        Button(tr("刷新配置", compact ? "Refresh" : "Refresh hardware")) { hardware.refresh() }
+          .disabled(hardware.busy).accessibilityLabel(tr("刷新配置", "Refresh hardware"))
+        Button(tr("查看健康状态", compact ? "Health" : "Check health"), action: openHealth)
+          .buttonStyle(.borderedProminent).tint(mint).accessibilityLabel(tr("查看健康状态", "Check health"))
+      default: EmptyView()
+      }
+    }.controlSize(.regular).fixedSize(horizontal: true, vertical: false)
+      .accessibilityIdentifier("ohmymac.headerOperations")
+  }
+  var header: some View {
+    ViewThatFits(in: .horizontal) {
+      headerLayout(compactTabs: false, compactActions: false, iconOnlyBrand: false)
+      headerLayout(compactTabs: true, compactActions: false, iconOnlyBrand: false)
+      headerLayout(compactTabs: false, compactActions: true, iconOnlyBrand: false)
+      headerLayout(compactTabs: true, compactActions: true, iconOnlyBrand: false)
+      headerLayout(compactTabs: true, compactActions: true, iconOnlyBrand: true)
+    }.frame(maxWidth: .infinity)
+  }
+  func headerLayout(compactTabs: Bool, compactActions: Bool, iconOnlyBrand: Bool) -> some View {
+    HStack(spacing: compactTabs || compactActions ? 6 : 10) {
+      HStack(spacing: 5) {
+        Image(nsImage: AppleMark.normal).resizable().frame(width: 23, height: 23).foregroundColor(mint)
+        if !iconOnlyBrand { Text("OhMyMac").font(.system(size: 20, weight: .bold, design: .rounded)) }
+      }.fixedSize(horizontal: true, vertical: false).accessibilityLabel("OhMyMac")
+      Spacer(minLength: 5)
+      tabs(compact: compactTabs)
+      Spacer(minLength: 5)
+      operationButtons(compact: compactActions)
+        .frame(width: Preferences.useChinese ? 200 : (compactActions ? 190 : 290), alignment: .trailing)
+    }.frame(height: 40)
+  }
+  func tabs(compact: Bool) -> some View {
+    let names = [
+      tr("监控", "Monitor"), tr("程序", "Processes"), tr("磁盘", "Disk"), tr("网络", "Network"),
+      tr("启动", "Startup"), tr("信息", "Info"), tr("设置", "Settings"),
+    ]
+    let icons = [
+      "chart.xyaxis.line", "square.stack.3d.up", "internaldrive", "network", "power", "info.circle", "gearshape",
+    ]
+    return HStack(spacing: compact ? 2 : 4) {
+      ForEach(0..<7) { i in
         Button {
           tab = i
         } label: {
-          Label(
-            [
-              tr("监控", "Monitor"), tr("程序", "Processes"), tr("磁盘", "Disk"), tr("信息", "Info"),
-              tr("设置", "Settings"), tr("优化", "Optimize"), tr("网络", "Network"), tr("启动", "Startup"),
-            ][i],
-            systemImage: [
-              "chart.xyaxis.line", "square.stack.3d.up", "internaldrive", "info.circle", "gearshape", "bolt.circle", "network", "power",
-            ][i]
-          )
-          .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 6).frame(height: 32)
+          Group {
+            if compact { Text(names[i]) } else { Label(names[i], systemImage: icons[i]) }
+          }
+          .font(.subheadline.weight(.semibold)).lineLimit(1)
+          .padding(.horizontal, compact ? 5 : 6).frame(height: 32)
           .foregroundColor(tab == i ? mint : muted)
           .background(tab == i ? mint.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityLabel(names[i]).accessibilityAddTraits(tab == i ? .isSelected : [])
       }
-    }.padding(4).card()
+    }.padding(4).card().fixedSize(horizontal: true, vertical: false)
   }
 }

@@ -1,4 +1,6 @@
-# OhMyMac 1.7.0
+# OhMyMac 1.0
+
+Current release display: **1.0 (Build 11)**; standard bundle short version: `1.0.0`. Historical development versions and Git tags remain unchanged.
 
 原生 macOS 菜单栏应用，支持 macOS 13 Ventura 及以上的 Apple 芯片与 Intel Mac。SwiftUI、AppKit 和一个用于读取 Mach、libproc 统计的 C 接口，无第三方依赖。
 
@@ -88,7 +90,7 @@ Licensed under the [MIT License](LICENSE).
 
 - **一键资源优化 / One-click Optimize:** 默认不选。只推荐在本次 OhMyMac 运行期间连续至少 30 分钟隐藏、未激活、无子进程、无磁盘读写增长、CPU ≤ 单核 0.5%、整机 GPU ≤ 3% 的明确支持的普通 GUI 应用；任何缺测、睡眠、活动、进程身份变更均中断证据。有些闲置应用因数据不足不会推荐。终端、开发、远程访问、浏览器等不在自动退出建议范围。用户核对选择并确认，然后重新验证，以正常退出请求处理，绝不强制退出。应用可能提示保存内容。显示真实 CPU/GPU/内存/Swap 前后读数，内存缓存和 Swap 由 macOS 管理，不强制清除。
 - **磁盘 / Disk:** 从 diskutil 的物理磁盘与 APFS 容量池核对所属关系，APFS 多卷共享容量只计一次；不将网络卷、磁盘镜像重复计入本地总量。无法核实独立容量或按物理盘分配共享池时显示不可用。网络 SMB/NFS/AFP/WebDAV 使用系统缓存挂载容量，独立列出，不报告远端物理 I/O。IOKit IOBlockStorageDriver 的真实累计读写字节差分为十进制 MB/s；首帧、缺测、计数重置、驱动变更、长采样间隔不填零。监控卡可切换各本地磁盘，磁盘页可展开各盘明细。物理 I/O 包含系统所有访问，容量池可能不同于设备标称容量。
-- **一键清理 / Quick clean:** 用户点击只扫描并永久删除严格识别、已关闭浏览器的可重建 HTTP 缓存（同目录原子隔离后重新验证），任何未知文件布局、链接、运行中浏览器跳过；不会清空废纸篓，不碰个人文件、登录态、设置。显示处理结果和启动数据卷实际可用空间前后读数；其他系统活动会影响读数，手动移入废纸篓不等于已释放磁盘。
+- **一键清理 / One-click Cleanup:** 一次点击扫描支持的本地目录，自动只永久删除严格识别、已关闭浏览器的可重建 HTTP 缓存（同目录原子隔离后重新验证），任何未知文件布局、链接、运行中浏览器跳过；不会清空废纸篓，不碰个人文件、登录态、设置。显示处理结果和启动数据卷实际可用空间前后读数；其他系统活动会影响读数，手动移入废纸篓不等于已释放磁盘。
 - **手选建议 / Manual review:** Downloads ≥100 MiB，超过 90 天且无近期打开/修改记录（优先 Spotlight 最后使用、加入时间；缺失时标明创建/修改时间，不能称未使用）；桌面、文稿、影片、音乐、图片目录普通大文件 ≥100 MiB，须有超过90天的 Spotlight 最后打开记录且无近期修改；已退出应用须有超过6个月的 Spotlight 最后使用记录。明确显示原因；默认不选，确认后移入废纸篓，清空需另行明确选择并独立确认。
 - Metadata or kernel readings that cannot be verified are treated as unknown, never zero or unused. The optimization recommendations are not persistent and are not a guarantee of reclaimable memory; review open documents before confirming.
 
@@ -97,7 +99,8 @@ Licensed under the [MIT License](LICENSE).
 
 - 每个实际以太网、Wi-Fi 网卡与活动虚拟网卡/隧道显示系统设备名、类型、IPv4/IPv6、下载/上传速率以及最近 60 秒走势。物理类型由 SystemConfiguration 识别，不假设 en0 的类型。局域网地址与隧道地址独立展示，隧道不一定代表 VPN。环回及无地址/近期流量的虚拟接口不列出。
 - 从系统 64 位接口累计字节计算 Rx/Tx 十进制 MB/s；总量只合计活动物理网卡，避免通过隧道/桥接重复计数。驱动提供的连接速率与瞬时吞吐分别显示；无法读取时显示缺测。断线、重出现、计数重置、时间间隔过长不填零。
-- 公网出口 IPv4/IPv6 仅在用户点击查询时 via HTTPS 请求 ipify.org，服务会看到请求源地址；不传本地地址、网卡信息、用户文件，不在后台查询。出口可能随 VPN/分流而变，只代表本次请求。回归不实际访问公网查询服务。
+- 应用启动即在后台进行有限的 HTTPS 公网出口查询，并分别展示面向国内、海外目标的探测结果（参考 [Sukka 多出口查询](https://ip.skk.moe/multi) 的思路，而非遍历数百个探针）。国内目标使用 IP.cn、IPIP.net，海外目标使用 Cloudflare 和 IPinfo。成功结果每 15 分钟更新，网络路径变化防抖重测，失败按退避间隔重试。每个 HTTPS 请求均限定时间和响应大小；服务会看到请求源地址；不传本地地址、网卡信息、用户文件，不记录 IP、不修改系统路由，也不绕过现有 VPN 或代理。结果仅代表该请求访问该目标时观察到的出口，并不意味着所有国内或海外流量都使用该地址；失败或不同结果会单独显示，并标注时间。自动查询独立于网络页可见性，不影响应用启动和本地监控。合成回归不实际访问公网查询服务。
+- Automatically checks public egress at launch in the background using a bounded set of mainland-target and overseas-target HTTPS probes. Mainland-target probes: IP.cn and IPIP.net; overseas-target probes: Cloudflare and IPinfo. Successful results refresh every 15 minutes, network path changes are debounced, and failed probes retry with backoff. Providers see source IPs; no local addresses, interface details, files or telemetry are sent. Existing proxy/VPN routing is preserved. Results are observations per target, not a determination of all traffic routes; unavailable and stale results are labeled.
 
 
 ## 1.7.0 磁盘空间分析 / Disk space analysis
@@ -130,3 +133,10 @@ Diagnosis uses actual recent CPU/GPU measurements, native memory pressure, disk 
 设置中提供两种手动配色：首次默认深色，与系统主题无关；浅色采用 macOS 原生窗口、控件、文字和分隔线语义色，并针对浅色背景调整图表对比度。切换立即应用且跨启动保存，无跟随系统选项；系统菜单栏图标仍遵循实际菜单栏可读性。
 
 Settings offers exactly two manual themes. Dark is the brand/default appearance even on a light system. Light uses native macOS window and control surfaces, semantic labels/separators and readable chart accents. The choice applies immediately and persists across launches.
+
+
+## 1.0 操作入口 / Simplified entry points
+
+顶部标签依次为监控、程序、磁盘、网络、启动、信息、设置。页面主操作统一在原导航栏右侧，不重复设置第二行；程序和设置无全局主操作时右侧留空。采样间隔仍在设置内调整，退出可通过标准 ⌘Q 或菜单栏图标右键选择。监控的 CPU、GPU、内存、磁盘共用圆环、标题、背景、网格图表和尺寸层级；磁盘仍显示真实容量、读写 MB/s、范围选择和缺测。监控页“一键优化”打开资源优化窗口并开始安全评估，所有应用及缓存仍由用户明确选择和确认，当前活动应用不会自动退出。磁盘页并列“一键清理”和“磁盘分析”。一键清理统一执行扫描与严格验证的已关闭浏览器可重建缓存清除，其他建议项默认不选，移到废纸篓和永久删除仍分别确认；停止操作时显示部分结果。磁盘分析只读，直接进入归因并开始扫描，保留目录下钻，不删除任何数据。
+
+All seven tabs share one header row, with page-level actions aligned at the right of the existing navigation. No second action row or sample/quit controls in the header. Sampling remains in Settings; quit via Command-Q or the menu bar icon’s context menu. Navigation: Monitor, Processes, Disk, Network, Startup, Info, Settings. The four monitor cards share the same metric ring, typography, card framing and trend design; disk retains capacity, scope and verified I/O measurements. Monitor opens One-click Optimize in a detail sheet and begins assessment; it never quits unconfirmed apps. Disk offers two parallel actions: One-click Cleanup scans supported local categories, clears only strictly verified rebuildable web caches of closed browsers, and leaves the other suggestions unchecked for explicit review. Disk Analysis starts the read-only attribution view. Settings is the final tab.

@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main struct Render {
-  static func main() {
+  @MainActor static func main() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let mode = CommandLine.arguments.last ?? "live"
@@ -39,7 +39,7 @@ import SwiftUI
       let disk = DiskFrame(devices: [
         DiskDevice(id: "disk0", name: "APPLE SSD", rawSize: 251_000_000_000, external: false, usage: usage),
         DiskDevice(id: "disk2", name: "External SSD", rawSize: 500_000_000_000, external: true, usage: external),
-      ], network: [DiskDevice(id: "/Volumes/MacMini_Data", name: "NAS", rawSize: nil, external: true, usage: nil)],
+      ], network: [DiskDevice(id: "/Volumes/ExampleNAS", name: "NAS", rawSize: nil, external: true, usage: nil)],
         usage: DiskTopology.usage([(usage.capacity, usage.available), (external.capacity, external.available)]),
         points: ["disk0": data, "disk2": data, DiskFrame.totalID: data])
       model.frame = Frame(points, cpuCores: bars, gpu: gpu, swap: swap, disk: disk)
@@ -50,7 +50,7 @@ import SwiftUI
         suggestions: [IdleSuggestion(evidence: IdleEvidence(observation: obs, last: 2100, start: 0))])
     }
     let cleanup = mode.hasPrefix("cleanup") || mode.hasPrefix("fixtureDisk")
-    let cleaner = Cleaner()
+    let cleaner = Cleaner(previewOnly: cleanup)
     if cleanup {
       let base = URL(fileURLWithPath: "/Users/demo")
       let identity = Identity(URL(fileURLWithPath: "Info.plist"))!
@@ -72,10 +72,12 @@ import SwiftUI
     let tab =
       cleanup
       ? 2
-      : mode.hasPrefix("startup") ? 7 : mode.hasPrefix("network") ? 6 : mode.hasPrefix("fixtureOptimize") ? 5 : mode.hasPrefix("settings")
-        ? 4 : mode.hasPrefix("tasks") ? 1 : mode.hasPrefix("info") ? 3 : 0
+      : (mode.hasPrefix("startup") || mode.hasPrefix("fixtureStartup")) ? 4 : (mode.hasPrefix("network") || mode.hasPrefix("fixtureNetwork")) ? 3 : (mode.hasPrefix("settings") || mode.hasPrefix("fixtureSettings"))
+        ? 6 : (mode.hasPrefix("tasks") || mode.hasPrefix("fixtureTasks")) ? 1 : (mode.hasPrefix("info") || mode.hasPrefix("fixtureInfo") || mode.hasPrefix("fixtureHealthAction")) ? 5 : 0
+    let egress = EgressModel(fixture: true)
+    egress.start()
     let attribution = StorageAttributionModel(fixture: true)
-    if mode.hasPrefix("fixtureAttribution") {
+    if mode.hasPrefix("fixtureAttribution") || mode.hasPrefix("fixtureDiskAnalysisAction") {
       let categories: [StorageAttributionCategoryTotal] = StorageAttributionCategory.allCases.enumerated().map { i, category in
         let bytes = UInt64(62 - i * 6) * 1_000_000_000
         let path = "/Users/demo/" + category.rawValue
@@ -84,23 +86,25 @@ import SwiftUI
       }
       attribution.preview(StorageAttributionResult(categories: categories, allocatedBytes: categories.reduce(0) { $0 + $1.bytes }, entries: 124520, unreadableEntries: 12, skippedMounts: 3, skippedSymlinks: 27, skippedSpecial: 4, permissionDeniedEntries: 10, cancelled: false, rootReadable: true), volume: VolumeUsage(capacity: 500_000_000_000, available: 130_000_000_000, format: "APFS"))
     }
+    let actionID: String? = mode.hasPrefix("fixtureDiagnosisAction") ? "ohmymac.diagnosis" : mode.hasPrefix("fixtureHealthAction") ? "ohmymac.health" : mode.hasPrefix("fixtureOptimizeAction") ? "ohmymac.optimize" : mode.hasPrefix("fixtureDiskCleanupAction") ? "ohmymac.cleanup" : mode.hasPrefix("fixtureDiskAnalysisAction") ? "ohmymac.diskAnalysis" : nil
+    let previewEntry: PreviewEntry? = actionID == "ohmymac.diagnosis" ? .diagnose : actionID == "ohmymac.health" ? .health : actionID == "ohmymac.optimize" ? .optimize : actionID == "ohmymac.cleanup" ? .cleanup : actionID == "ohmymac.diskAnalysis" ? .diskAnalysis : nil
     let view = NSHostingView(
       rootView: Group {
-        if mode.hasPrefix("fixtureDiagnosis") {
+        if mode.hasPrefix("fixtureOptimize") && !mode.hasPrefix("fixtureOptimizeAction") {
+          OptimizeView(optimizer: model.optimizer, cleanupBusy: false, close: {}).padding(18).frame(width: 850, height: 590).background(panelColor).foregroundColor(ThemeColors.label)
+        } else if mode.hasPrefix("fixtureDiagnosis") && !mode.hasPrefix("fixtureDiagnosisAction") {
           DiagnosisView(model: model, fixture: DiagnosisInputs(pressure: .warning, startup: VolumeUsage(capacity: 245_000_000_000, available: 8_000_000_000, format: "APFS"), measuredAt: model.frame.sample.date))
             .frame(width: 850, height: 575).background(panelColor).foregroundColor(ThemeColors.label)
-        } else if mode.hasPrefix("fixtureHealth") || mode.hasPrefix("health") {
+        } else if (mode.hasPrefix("fixtureHealth") && !mode.hasPrefix("fixtureHealthAction")) || mode.hasPrefix("health") {
           DeviceHealthView(model: model, fixture: mode.hasPrefix("fixtureHealth")).frame(width: 850, height: 575)
         } else if mode.hasPrefix("diagnosis") {
           DiagnosisView(model: model).frame(width: 850, height: 575)
-        } else if mode.hasPrefix("fixtureStartup") {
-          StartupView(fixture: true).frame(width: 920, height: 660).background(panelColor).foregroundColor(ThemeColors.label)
         } else if mode.hasPrefix("fixtureAttribution") {
           StorageAttributionView(model: attribution, scanAllowed: false).frame(width: 850, height: 575)
         } else if mode.hasPrefix("fixtureDiskDetail") {
           DiskOverview(disk: model.frame.disk).padding(18).background(panelColor).foregroundColor(ThemeColors.label)
         } else {
-          Dashboard(model: model, initialTab: tab, cleaner: cleaner)
+          Dashboard(model: model, egress: egress, initialTab: tab, cleaner: cleaner, attribution: fixture ? attribution : nil, previewEntry: previewEntry, startup: StartupModel(fixture: fixture))
         }
       }
       .preferredColorScheme(ThemeMode.current().colorScheme)
@@ -126,12 +130,33 @@ import SwiftUI
     DispatchQueue.main.asyncAfter(
       deadline: .now() + (mode == "live" || mode.hasPrefix("network") || mode.hasPrefix("startup") ? 10 : mode.hasPrefix("info") ? 6 : 4)
     ) {
-      view.layoutSubtreeIfNeeded()
-      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-      view.cacheDisplay(in: view.bounds, to: rep)
+      if mode.hasPrefix("fixtureNetwork") {
+        for group in [EgressGroup.domestic, .international] {
+          precondition(egress.results.contains { $0.endpoint.group == group })
+        }
+        print("PASS fixture domestic and overseas egress")
+      }
+      if actionID == "ohmymac.cleanup" {
+        precondition(cleaner.items.allSatisfy { $0.kind != .cache } && cleaner.selected.isEmpty && cleaner.result?.0 == 1)
+      } else if actionID != nil {
+        precondition(window.attachedSheet != nil, "Expected detail sheet")
+      }
+      let capture = window.attachedSheet?.contentView ?? view
+      capture.layoutSubtreeIfNeeded()
+      let rep = capture.bitmapImageRepForCachingDisplay(in: capture.bounds)!
+      capture.cacheDisplay(in: capture.bounds, to: rep)
+      if let actionID { print("PASS fixture UI entry handler and resulting state: " + actionID) }
       try! rep.representation(using: .png, properties: [:])!.write(
         to: URL(fileURLWithPath: "Screenshots/\(mode).png"))
+      egress.stop()
       model.stop()
+      if actionID != nil {
+        // AppKit may defer application termination while a test sheet is open.
+        // The fixture has no persisted history or live mutations.
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        fflush(stdout)
+        exit(0)
+      }
       app.terminate(nil)
     }
     app.run()

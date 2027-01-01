@@ -99,8 +99,27 @@ import AppKit
     catch { precondition(fm.fileExists(atPath: cacheDir.path)) }
     do { try QuickCacheRemoval.remove(result, approvedRoot: temp, isRunning: { _ in false }); preconditionFailure("Personal file accepted") }
     catch { precondition(fm.fileExists(atPath: file.path)) }
-    try QuickCacheRemoval.remove(validCache.items[0], approvedRoot: temp, isRunning: { _ in false })
+    let mixedCandidates = validCache.items + [result, attachments.items[0]]
+    let cancelled = Cleaner.executeAutomatic(mixedCandidates, stopped: { true }, remove: { _ in
+      preconditionFailure("Cancelled scan must not delete")
+    })
+    precondition(cancelled.removed.isEmpty && cancelled.remaining.count == mixedCandidates.count)
+    let refused = Cleaner.executeAutomatic(mixedCandidates, stopped: { false }, remove: { candidate in
+      try QuickCacheRemoval.remove(candidate, approvedRoot: temp, isRunning: { _ in true })
+    })
+    precondition(refused.removed.isEmpty && refused.failed.count == 1 && refused.remaining.count == mixedCandidates.count)
+    let outcome = Cleaner.executeAutomatic(mixedCandidates, stopped: { false }, remove: { candidate in
+      precondition(candidate.kind == .cache)
+      try QuickCacheRemoval.remove(candidate, approvedRoot: temp, isRunning: { _ in false })
+    })
+    precondition(outcome.removed == Set([cacheDir.path]) && outcome.remaining.count == 2 && outcome.remaining.allSatisfy { $0.kind != .cache })
     precondition(!fm.fileExists(atPath: cacheDir.path) && fm.fileExists(atPath: file.path))
+    let preview = Cleaner(previewOnly: true)
+    preview.items = mixedCandidates
+    preview.selected = Set(mixedCandidates.map(\.id))
+    preview.quickClean()
+    precondition(preview.items.count == 2 && preview.selected.isEmpty && preview.result?.0 == 1)
+    print("PASS combined cleanup scan, cancel/refusal, cache-only automatic removal and unchecked review items")
     print("PASS Quick Clean permanent removal of isolated rebuildable fixture only; unknown, running and personal files rejected")
     let partial = temp.appending(path: "large.crdownload")
     try Data().write(to: partial)

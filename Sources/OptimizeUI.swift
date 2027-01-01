@@ -30,6 +30,7 @@ private struct ResourceCards: View {
 struct OptimizeView: View {
   @ObservedObject var optimizer: Optimizer
   let cleanupBusy: Bool
+  var close: (() -> Void)? = nil
   @State var selectedApps = Set<String>()
   @State var selectedCaches = Set<String>()
   @State private var confirmation = false
@@ -43,7 +44,7 @@ struct OptimizeView: View {
       HStack(alignment: .center) {
         VStack(alignment: .leading, spacing: 4) {
           Text(tr("一键资源优化", "One-click Optimize")).font(.title2.bold())
-          Text(tr("关闭确实闲置的应用，释放它们占用的资源。", "Quit verified idle apps to release their resources."))
+          Text(tr("先检查闲置应用与安全缓存，再由你确认优化。", "Check idle apps and safe caches, then confirm optimization."))
             .font(.caption).foregroundColor(muted)
         }
         Spacer()
@@ -52,6 +53,7 @@ struct OptimizeView: View {
           selectedCaches = []
           optimizer.scanCaches()
         }.disabled(locked)
+        if let close { Button(tr("关闭", "Close"), action: close).keyboardShortcut(.cancelAction) }
       }
       ResourceCards(before: optimizer.result?.before ?? optimizer.current, after: optimizer.result?.after)
       if let record = optimizer.result {
@@ -169,7 +171,7 @@ struct OptimizeView: View {
           .disabled(locked || (selectedNames.isEmpty && chosenCaches.isEmpty))
       }
     }
-    .onAppear { if !optimizer.cacheScanned { optimizer.scanCaches() } }
+    .onAppear { if !cleanupBusy { optimizer.scanCaches() } }
     .onChange(of: optimizer.suggestions.map(\.id)) { ids in selectedApps.formIntersection(ids) }
     .onChange(of: optimizer.caches.map(\.id)) { ids in selectedCaches.formIntersection(ids) }
     .sheet(isPresented: $confirmation) {

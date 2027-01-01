@@ -35,24 +35,82 @@ struct ProcessMeter: View {
   }
 }
 
+// Shared geometry/header for all four Monitor resource cards.
+enum MetricCardLayout {
+  static func compact(_ height: CGFloat) -> Bool { height < 345 }
+  static func spacing(_ height: CGFloat) -> CGFloat { compact(height) ? 8 : 10 }
+  static func padding(_ height: CGFloat) -> CGFloat { compact(height) ? 12 : 14 }
+  static func trendHeight(_ height: CGFloat) -> CGFloat { min(93, max(58, height - 290)) }
+}
+
 private struct Dial: View {
-  let index: Int
   let value: Double?
+  let tint: Color
+  let symbol: String
+  let compact: Bool
   var body: some View {
-    let color = colors[index]
+    let value = validLoad(value)
     ZStack {
       Circle().stroke(ThemeColors.overlay.opacity(0.085), lineWidth: 6)
       if let value, value > 0 {
         Circle().trim(from: 0, to: value / 100)
           .stroke(
-            AngularGradient(colors: [color.opacity(0.55), color, color], center: .center),
+            AngularGradient(colors: [tint.opacity(0.55), tint, tint], center: .center),
             style: StrokeStyle(lineWidth: 6, lineCap: .round)
           )
-          .rotationEffect(.degrees(-90)).shadow(color: color.opacity(0.26), radius: 4)
+          .rotationEffect(.degrees(-90)).shadow(color: tint.opacity(0.26), radius: 4)
       }
-      Image(systemName: symbols[index]).font(.system(size: 22, weight: .medium)).foregroundColor(
-        value == nil ? muted : color)
-    }.frame(width: 56, height: 56).padding(4).accessibilityHidden(true)
+      Image(systemName: symbol).font(.system(size: compact ? 20 : 22, weight: .medium)).foregroundColor(
+        value == nil ? muted : tint)
+    }.frame(width: compact ? 52 : 56, height: compact ? 52 : 56).padding(4).accessibilityHidden(true)
+  }
+}
+struct MetricHeader: View {
+  let title: String
+  let value: Double?
+  let unavailable: String
+  let tint: Color
+  let symbol: String
+  let height: CGFloat
+  var body: some View {
+    let compact = MetricCardLayout.compact(height)
+    let value = validLoad(value)
+    HStack(spacing: compact ? 8 : 10) {
+      Dial(value: value, tint: tint, symbol: symbol, compact: compact)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title).font(.headline).foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.7)
+        Text(value == nil ? unavailable : percent(value))
+          .font(.system(size: value == nil ? (compact ? 21 : 23) : (compact ? 30 : 34), weight: .semibold, design: .rounded))
+          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+      }
+      Spacer(minLength: 0)
+    }
+  }
+}
+extension View {
+  func metricCard(tint: Color, height: CGFloat) -> some View {
+    self.padding(MetricCardLayout.padding(height))
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(LinearGradient(colors: [tint.opacity(0.085), .clear],
+        startPoint: .topLeading, endPoint: .center), in: RoundedRectangle(cornerRadius: 16))
+      .card()
+  }
+}
+struct MetricPlotGeometry {
+  let w, h: CGFloat
+  init(_ size: CGSize) { w = max(1, size.width - 10); h = max(1, size.height - 12) }
+  func point(x: Double, y: Double) -> CGPoint {
+    CGPoint(x: 5 + w * CGFloat(min(1, max(0, x))), y: 6 + h * CGFloat(1 - min(1, max(0, y))))
+  }
+  func grid(_ ctx: GraphicsContext) {
+    var grid = Path()
+    for i in 0...4 {
+      let y = 6 + h * CGFloat(i) / 4
+      grid.move(to: CGPoint(x: 5, y: y)); grid.addLine(to: CGPoint(x: 5 + w, y: y))
+      let x = 5 + w * CGFloat(i) / 4
+      grid.move(to: CGPoint(x: x, y: 6)); grid.addLine(to: CGPoint(x: x, y: h + 6))
+    }
+    ctx.stroke(grid, with: .color(ThemeColors.overlay.opacity(0.13)), style: StrokeStyle(lineWidth: 0.65, dash: [2, 3]))
   }
 }
 
@@ -65,24 +123,12 @@ private struct Plot: View, Equatable {
   var body: some View {
     Canvas { ctx, s in
       let color = colors[series.index]
-      let w = max(1, s.width - 10)
-      let h = max(1, s.height - 12)
+      let layout = MetricPlotGeometry(s)
+      let h = layout.h
       func position(_ v: Series.Vertex) -> CGPoint {
-        CGPoint(x: 5 + w * series.fraction(v.date), y: 6 + h * (1 - v.value / 100))
+        layout.point(x: series.fraction(v.date), y: v.value / 100)
       }
-      var grid = Path()
-      for i in 0...4 {
-        let y = 6 + h * CGFloat(i) / 4
-        grid.move(to: CGPoint(x: 5, y: y))
-        grid.addLine(to: CGPoint(x: 5 + w, y: y))
-      }
-      for i in 0...4 {
-        let x = 5 + w * CGFloat(i) / 4
-        grid.move(to: CGPoint(x: x, y: 6))
-        grid.addLine(to: CGPoint(x: x, y: h + 6))
-      }
-      ctx.stroke(
-        grid, with: .color(ThemeColors.overlay.opacity(0.13)), style: StrokeStyle(lineWidth: 0.65, dash: [2, 3]))
+      layout.grid(ctx)
       var stroke = Path()
       var area = Path()
       var dots = Path()
@@ -261,6 +307,7 @@ private struct SwapMeter: View {
 private struct CoreBars: View {
   let cpu: Bool
   let frame: Frame
+  var compact = false
   @State private var hover: Int?
   @State private var plotWidth: CGFloat = 0
   private var perCore: Bool { cpu || frame.gpu.cores.contains { $0 != nil } }
@@ -348,7 +395,7 @@ private struct CoreBars: View {
           .onAppear { plotWidth = proxy.size.width }
           .onChange(of: proxy.size.width) { plotWidth = $0 }
         }
-      }.frame(minHeight: 122, maxHeight: 187)
+      }.frame(minHeight: compact ? 84 : 105, maxHeight: 187)
     }
   }
 }
@@ -370,40 +417,26 @@ struct Metric: View {
       tr("\(cpuCount) 个逻辑核心", "\(cpuCount) logical cores"),
       (frame.gpu.name ?? model.chip) + gpuCount, memory,
     ]
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 10) {
-        Dial(index: index, value: value)
-        VStack(alignment: .leading, spacing: 3) {
-          Text(index == 0 ? tr("处理器 CPU", "Processor (CPU)") : index == 1 ? tr("图形 GPU", "Graphics (GPU)") : titles[index]).font(.headline).foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.7)
-          Text(
-            value == nil
-              ? (index == 1 ? tr("不可用", "Unavailable") : tr("采样中", "Sampling")) : percent(value)
-          )
-          .font(.system(size: value == nil ? 23 : 34, weight: .semibold, design: .rounded))
-          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-        }
-        Spacer(minLength: 0)
-      }
+    VStack(alignment: .leading, spacing: MetricCardLayout.spacing(height)) {
+      MetricHeader(title: index == 0 ? tr("处理器 CPU", "Processor (CPU)") : index == 1 ? tr("图形 GPU", "Graphics (GPU)") : titles[index],
+        value: value, unavailable: index == 1 ? tr("不可用", "Unavailable") : tr("采样中", "Sampling"), tint: tint,
+        symbol: symbols[index], height: height)
       Text(index == 2 ? tr("已用  ", "Used  ") + memory : details[index]).font(
         .system(size: 12, weight: .medium)
       )
       .foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
-      Trend(series: frame.live[index]).frame(height: min(93, max(58, height - 290)))
+      Trend(series: frame.live[index]).frame(height: MetricCardLayout.trendHeight(height))
       Divider()
       if index == 2 {
-        VStack(spacing: 8) {
+        VStack(spacing: MetricCardLayout.compact(height) ? 5 : 8) {
           Trend(series: frame.memoryHistory)
           Divider()
           SwapMeter(usage: frame.swap)
         }
       } else {
-        CoreBars(cpu: index == 0, frame: frame)
+        CoreBars(cpu: index == 0, frame: frame, compact: MetricCardLayout.compact(height))
       }
-    }.padding(14).frame(maxWidth: .infinity).background(
-      LinearGradient(
-        colors: [tint.opacity(0.085), .clear], startPoint: .topLeading, endPoint: .center),
-      in: RoundedRectangle(cornerRadius: 16)
-    ).card()
+    }.metricCard(tint: tint, height: height)
   }
 }
 

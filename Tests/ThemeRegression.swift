@@ -1,6 +1,8 @@
 import Foundation
 
 func themeRegression() {
+  precondition(Preferences.versionLabel(release: "1.0.0", build: "11") == "1.0 (11)")
+  precondition(Preferences.versionLabel(release: "1.2.3", build: "12") == "1.2.3 (12)")
   precondition(ThemeMode.resolved(nil) == .dark)
   precondition(ThemeMode.resolved("") == .dark)
   precondition(ThemeMode.resolved("system") == .dark)

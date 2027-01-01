@@ -2,6 +2,7 @@ import Foundation
 import Darwin
 import SystemConfiguration
 import Combine
+import Network
 
 struct NetworkAddress: Equatable, Hashable {
   let value: String
@@ -198,15 +199,9 @@ private final class EgressDelegate: NSObject, URLSessionTaskDelegate {
 }
 @MainActor final class NetworkModel: ObservableObject {
   @Published private(set) var frame = NetworkFrame()
-  @Published private(set) var publicIPv4: String?
-  @Published private(set) var publicIPv6: String?
-  @Published private(set) var publicChecked = false
-  @Published private(set) var publicCheckedAt: Date?
-  @Published private(set) var publicLoading = false
   private var timer: Task<Void, Never>?
   private var sampler = NetworkHistory()
   private var previousWall: Date?
-  private var publicTask: Task<Void, Never>?
   func start() {
     guard timer == nil else { return }
     timer = Task { [weak self] in
@@ -227,39 +222,306 @@ private final class EgressDelegate: NSObject, URLSessionTaskDelegate {
   }
   func stop() {
     timer?.cancel(); timer = nil
-    publicTask?.cancel(); publicTask = nil; publicLoading = false
     frame = NetworkFrame(); sampler = NetworkHistory(); previousWall = nil
   }
-  static func validIP(_ raw: String, family: Int32) -> String? {
-    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard value.count <= 45 && !value.isEmpty else { return nil }
-    var storage = in6_addr()
-    return value.withCString { inet_pton(family, $0, &storage) == 1 } ? value : nil
+}
+
+enum EgressGroup: String, CaseIterable {
+  case domestic, international
+}
+enum EgressEndpoint: String, Identifiable, CaseIterable {
+  case ipCN, ipip, cloudflare, ipinfo
+  var id: String { rawValue }
+  var group: EgressGroup {
+    switch self {
+    case .ipCN, .ipip: return .domestic
+    case .cloudflare, .ipinfo: return .international
+    }
   }
-  private nonisolated static func query(_ address: String, family: Int32, session: URLSession) async -> String? {
-    guard let url = URL(string: address) else { return nil }
+  var label: String {
+    switch self {
+    case .ipCN: return "IP.cn"
+    case .ipip: return "IPIP.net"
+    case .cloudflare: return "Cloudflare"
+    case .ipinfo: return "IPinfo"
+    }
+  }
+  var source: String {
+    switch self {
+    case .ipCN: return "https://my.ip.cn/"
+    case .ipip: return "https://myip.ipip.net/"
+    case .cloudflare: return "https://www.cloudflare.com/cdn-cgi/trace"
+    case .ipinfo: return "https://ipinfo.io/ip"
+    }
+  }
+}
+
+enum EgressStatus: String, Equatable {
+  case waiting, checking, success, failure, offline
+}
+struct EgressObservation: Equatable {
+  let address: String
+  let family: Int32
+  let checkedAt: Date
+}
+struct EgressResult: Identifiable, Equatable {
+  let endpoint: EgressEndpoint
+  var status: EgressStatus = .waiting
+  var lastSuccess: EgressObservation?
+  var lastAttempt: Date?
+  var id: EgressEndpoint { endpoint }
+  mutating func finish(address: EgressParsedAddress?, at date: Date) {
+    lastAttempt = date
+    if let address {
+      lastSuccess = EgressObservation(address: address.value, family: address.family, checkedAt: date)
+      status = .success
+    } else { status = .failure }
+  }
+}
+struct EgressParsedAddress: Equatable {
+  let value: String
+  let family: Int32
+}
+enum EgressParser {
+  static let maximumBytes = 4096
+
+  static func address(_ input: String) -> EgressParsedAddress? {
+    let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty, value.utf8.count <= 45, !value.contains("\0") else { return nil }
+    var v4 = in_addr()
+    if value.withCString({ inet_pton(AF_INET, $0, &v4) }) == 1 {
+      let b = withUnsafeBytes(of: &v4) { Array($0) }
+      guard b.count == 4, b[0] != 0, b[0] != 10, b[0] != 127, b[0] < 224,
+        !(b[0] == 100 && (64...127).contains(b[1])),
+        !(b[0] == 169 && b[1] == 254), !(b[0] == 172 && (16...31).contains(b[1])),
+        !(b[0] == 192 && b[1] == 168) else { return nil }
+      return EgressParsedAddress(value: value, family: AF_INET)
+    }
+    var v6 = in6_addr()
+    if value.withCString({ inet_pton(AF_INET6, $0, &v6) }) == 1 {
+      let b = withUnsafeBytes(of: &v6) { Array($0) }
+      // Reject nonpublic, scoped and IPv4-mapped IPv6 values; don't turn an
+      // internal proxy/redirect error message into a purported public IP.
+      guard b.count == 16, b[0] & 0xe0 == 0x20 else { return nil } // global-unicast 2000::/3
+      return EgressParsedAddress(value: value, family: AF_INET6)
+    }
+    return nil
+  }
+
+  static func parse(_ data: Data, endpoint: EgressEndpoint) -> EgressParsedAddress? {
+    guard !data.isEmpty, data.count <= maximumBytes, let body = String(data: data, encoding: .utf8) else { return nil }
+    switch endpoint {
+    case .ipCN, .ipip:
+      // Their current HTTPS responses start with "ip：" / "当前 IP：" and
+      // then a numeric address followed by whitespace and optional location text.
+      // Only parse that specific leading field, never arbitrary IP-like substrings.
+      let pattern = endpoint == .ipCN ? #"(?i)^ip[：:]\s*([^\s]+)(?:\s|$)"# : #"^当前\s*IP[：:]\s*([^\s]+)(?:\s|$)"#
+      let clean = body.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let regex = try? NSRegularExpression(pattern: pattern),
+        let match = regex.firstMatch(in: clean, range: NSRange(clean.startIndex..., in: clean)),
+        let token = Range(match.range(at: 1), in: clean) else { return nil }
+      return address(String(clean[token]))
+    case .cloudflare:
+      let lines = body.split(whereSeparator: \.isNewline)
+      let hits = lines.filter { $0.hasPrefix("ip=") }
+      guard hits.count == 1, let hit = hits.first else { return nil }
+      return address(String(hit.dropFirst(3)))
+    case .ipinfo:
+      return address(body)
+    }
+  }
+}
+
+struct EgressGeneration {
+  private(set) var token = UUID()
+  mutating func invalidate() { token = UUID() }
+  func accepts(_ expected: UUID, active: Bool, cancelled: Bool) -> Bool {
+    active && !cancelled && token == expected
+  }
+}
+enum EgressSchedule {
+  static let normalInterval: TimeInterval = 15 * 60
+  static let debounce: TimeInterval = 2
+  static func retryDelay(failureCount: Int) -> TimeInterval {
+    guard failureCount > 0 else { return normalInterval }
+    return min(normalInterval, 60 * pow(2, Double(min(4, failureCount - 1))))
+  }
+}
+
+enum EgressLoader {
+  static func session() -> URLSession {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    config.timeoutIntervalForRequest = 6
+    config.timeoutIntervalForResource = 9
+    config.httpMaximumConnectionsPerHost = 1
+    // Do not override connectionProxyDictionary: preserve the user's normal
+    // proxy/policy routing. HTTPS, system certificate checks and no redirects.
+    return URLSession(configuration: config, delegate: EgressDelegate(), delegateQueue: nil)
+  }
+
+  static func load(_ endpoint: EgressEndpoint, session: URLSession) async -> EgressParsedAddress? {
+    guard let url = URL(string: endpoint.source) else { return nil }
     do {
-      let (bytes, reply) = try await session.data(from: url)
-      guard (reply as? HTTPURLResponse)?.statusCode == 200, bytes.count <= 64, let text = String(data: bytes, encoding: .utf8) else { return nil }
-      return await validIP(text, family: family)
+      var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+      request.setValue("text/plain", forHTTPHeaderField: "Accept")
+      let (stream, response) = try await session.bytes(for: request)
+      defer { stream.task.cancel() }
+      guard (response as? HTTPURLResponse)?.statusCode == 200,
+        response.expectedContentLength < 0 || response.expectedContentLength <= EgressParser.maximumBytes else { return nil }
+      var data = Data()
+      for try await byte in stream {
+        guard !Task.isCancelled, data.count < EgressParser.maximumBytes else { return nil }
+        data.append(byte)
+      }
+      return EgressParser.parse(data, endpoint: endpoint)
     } catch { return nil }
   }
-  /// The only code path contacting the public IP provider. Invoked by the explicit UI button.
-  func refreshPublic() {
-    guard !publicLoading else { return }
-    publicLoading = true
-    publicIPv4 = nil; publicIPv6 = nil
-    publicTask = Task { [weak self] in
-      let config = URLSessionConfiguration.ephemeral
-      config.httpCookieStorage = nil; config.urlCache = nil; config.httpShouldSetCookies = false
-      config.timeoutIntervalForRequest = 6; config.timeoutIntervalForResource = 8
-      let session = URLSession(configuration: config, delegate: EgressDelegate(), delegateQueue: nil)
-      defer { session.invalidateAndCancel() }
-      async let v4 = Self.query("https://api.ipify.org", family: AF_INET, session: session)
-      async let v6 = Self.query("https://api6.ipify.org", family: AF_INET6, session: session)
-      let values = await (v4, v6)
-      guard !Task.isCancelled, let self else { return }
-      self.publicIPv4 = values.0; self.publicIPv6 = values.1; self.publicChecked = true; self.publicCheckedAt = Date(); self.publicLoading = false
+}
+
+/// App-lifetime egress probes. No dependency on the tab's visibility or local
+/// sampling. Network change invalidates in-flight results; successful endpoints
+/// wait 15 minutes, failed endpoints retry separately with capped backoff.
+@MainActor final class EgressModel: ObservableObject {
+  @Published private(set) var results = EgressEndpoint.allCases.map { EgressResult(endpoint: $0) }
+  let fixture: Bool
+  private var monitor: NWPathMonitor?
+  private var active = false
+  private var reachable: Bool?
+  private var observerToken = UUID()
+  private var generation = EgressGeneration()
+  private var waitTask: Task<Void, Never>?
+  private var batchTask: Task<Void, Never>?
+  private var due: [EgressEndpoint: Date] = [:]
+  private var failures: [EgressEndpoint: Int] = [:]
+  var loading: Bool { results.contains { $0.status == .checking } }
+
+  init(fixture: Bool = false) {
+    self.fixture = fixture
+    if fixture { fillFixture() }
+  }
+
+  private func fillFixture() {
+    let now = Date()
+    for i in results.indices {
+      let address = results[i].endpoint.group == .domestic ? "192.0.2.42" : "198.51.100.42"
+      if results[i].endpoint == .ipinfo {
+        results[i].lastSuccess = EgressObservation(address: "2001:db8::42", family: AF_INET6, checkedAt: now.addingTimeInterval(-1200))
+        results[i].finish(address: nil, at: now)
+      } else {
+        results[i].finish(address: EgressParsedAddress(value: address, family: AF_INET), at: now)
+      }
     }
+  }
+
+  func start() {
+    guard !active else { return }
+    active = true
+    if fixture { return }
+    let pathMonitor = NWPathMonitor()
+    monitor = pathMonitor
+    let token = UUID()
+    observerToken = token
+    pathMonitor.pathUpdateHandler = { [weak self] path in
+      let reachable = path.status == .satisfied
+      Task { @MainActor [weak self] in
+        guard let self, self.active, self.observerToken == token else { return }
+        self.pathChanged(reachable: reachable)
+      }
+    }
+    pathMonitor.start(queue: DispatchQueue(label: "OhMyMac.EgressPath", qos: .utility))
+  }
+
+  func stop() {
+    active = false
+    observerToken = UUID()
+    reachable = nil
+    monitor?.cancel(); monitor = nil
+    invalidateBatch()
+    due.removeAll(); failures.removeAll()
+    if !fixture { for i in results.indices { results[i].status = .waiting } }
+  }
+
+  private func invalidateBatch() {
+    generation.invalidate()
+    waitTask?.cancel(); waitTask = nil
+    batchTask?.cancel(); batchTask = nil
+  }
+
+  private func pathChanged(reachable: Bool) {
+    self.reachable = reachable
+    invalidateBatch()
+    failures.removeAll()
+    let now = Date()
+    for i in results.indices {
+      results[i].status = reachable ? .waiting : .offline
+      due[results[i].endpoint] = now
+    }
+    if reachable { schedule(after: EgressSchedule.debounce) }
+  }
+
+  func refresh() {
+    if fixture { fillFixture(); return }
+    guard active, reachable == true else { return }
+    invalidateBatch()
+    let now = Date()
+    for i in results.indices {
+      due[results[i].endpoint] = now
+      results[i].status = .waiting
+    }
+    launchDue()
+  }
+
+  private func schedule(after delay: TimeInterval) {
+    guard active, reachable == true, !fixture else { return }
+    waitTask?.cancel()
+    let token = generation.token
+    waitTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: UInt64(max(0, min(EgressSchedule.normalInterval, delay)) * 1_000_000_000))
+      guard let self, self.generation.accepts(token, active: self.active, cancelled: Task.isCancelled) else { return }
+      self.waitTask = nil
+      self.launchDue()
+    }
+  }
+
+  private func launchDue() {
+    guard active, reachable == true, batchTask == nil, !fixture else { return }
+    let now = Date()
+    let endpoints = EgressEndpoint.allCases.filter { (due[$0] ?? .distantPast) <= now }
+    guard !endpoints.isEmpty else {
+      schedule(after: max(0.25, (due.values.min() ?? now.addingTimeInterval(EgressSchedule.normalInterval)).timeIntervalSince(now)))
+      return
+    }
+    for i in results.indices where endpoints.contains(results[i].endpoint) { results[i].status = .checking }
+    let token = generation.token
+    batchTask = Task { [weak self] in
+      let session = EgressLoader.session()
+      defer { session.invalidateAndCancel() }
+      await withTaskGroup(of: (EgressEndpoint, EgressParsedAddress?).self) { group in
+        for endpoint in endpoints {
+          group.addTask { (endpoint, await EgressLoader.load(endpoint, session: session)) }
+        }
+        for await (endpoint, address) in group {
+          guard let self, self.generation.accepts(token, active: self.active, cancelled: Task.isCancelled) else { group.cancelAll(); break }
+          self.apply(endpoint: endpoint, address: address, at: Date())
+        }
+      }
+      guard let self, self.generation.accepts(token, active: self.active, cancelled: Task.isCancelled) else { return }
+      self.batchTask = nil
+      let next = self.due.values.min() ?? Date().addingTimeInterval(EgressSchedule.normalInterval)
+      self.schedule(after: max(0.25, next.timeIntervalSinceNow))
+    }
+  }
+
+  private func apply(endpoint: EgressEndpoint, address: EgressParsedAddress?, at date: Date) {
+    guard let index = results.firstIndex(where: { $0.endpoint == endpoint }) else { return }
+    results[index].finish(address: address, at: date)
+    let count = address != nil ? 0 : min(5, (failures[endpoint] ?? 0) + 1)
+    failures[endpoint] = count
+    due[endpoint] = date.addingTimeInterval(EgressSchedule.retryDelay(failureCount: count))
   }
 }

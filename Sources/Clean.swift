@@ -501,11 +501,13 @@ enum QuickCacheRemoval {
   }
 }
 final class Cleaner: ObservableObject {
+  private let previewOnly: Bool
+  init(previewOnly: Bool = false) { self.previewOnly = previewOnly }
   @Published var items = [Candidate]()
   @Published var selected = Set<String>()
   @Published var result: (Int, Int, Bool)?
   var status: String {
-    if scanning { return tr("正在扫描…", "Scanning…") }
+    if scanning { return tr("正在扫描并清理安全缓存…", "Scanning and clearing verified caches…") }
     if busy { return tr("正在处理…", "Processing…") }
     guard let (count, skipped, processed) = result else {
       return tr("扫描本机目录，结果默认不勾选", "Items start unselected")
@@ -523,67 +525,75 @@ final class Cleaner: ObservableObject {
   static func automatic(_ items: [Candidate]) -> [Candidate] {
     items.filter { $0.kind == .cache }
   }
-  // Clicking the dedicated action authorizes only validated web caches, never user files or Trash.
-  func quickClean() {
-    guard !busy else { return }
-    busy = true
-    selected = []
-    details = ""
-    spaceReport = ""
-    DispatchQueue.global(qos: .utility).async {
-      let root = fm.homeDirectoryForCurrentUser.appending(path: "Library/Caches")
-      let scan = FinderScan()
-      scan.scan(root, .cache)
-      let batch = Self.automatic(scan.items)
-      let before = VolumeUsage.read()
-      var success = Set<String>()
-      var failures = scan.skipped.sorted()
-      for item in batch {
-        do {
-          try QuickCacheRemoval.remove(item, approvedRoot: root)
-          success.insert(item.id)
-        } catch { failures.append(item.id + " · " + error.localizedDescription) }
-      }
-      let after = VolumeUsage.read()
-      let report: String
-      if batch.isEmpty {
-        report = tr("没有符合安全规则的缓存；未处理任何个人文件。", "No safe cache candidates; no personal files touched.")
-      } else if before.used != nil, after.used != nil {
-        report = tr("已永久清除 \(success.count) 项可重建缓存。启动数据卷实际可用：\(Hardware.storage(before.available)) → \(Hardware.storage(after.available))（系统同时活动）。",
-          "Permanently cleared \(success.count) rebuildable caches. Startup free space: \(Hardware.storage(before.available)) → \(Hardware.storage(after.available)) (other system activity may affect readings).")
-      } else { report = tr("容量无法核实；不报告释放量。", "Capacity unavailable; reclaimed space not reported.") }
-      DispatchQueue.main.async {
-        self.items.removeAll { $0.kind == .cache }
-        self.items.append(contentsOf: batch.filter { !success.contains($0.id) && fm.fileExists(atPath: $0.id) })
-        self.busy = false
-        self.result = (success.count, failures.count, true)
-        self.details = failures.joined(separator: "\n")
-        self.spaceReport = report
-      }
+  struct AutomaticResult {
+    let removed: Set<String>
+    let failed: [String]
+    let remaining: [Candidate]
+  }
+  // Only the allowlisted cache category may reach the strict removal validator.
+  // All other candidates remain review-only, even if a caller supplies a mixed scan.
+  static func executeAutomatic(_ candidates: [Candidate], stopped: () -> Bool,
+    remove: (Candidate) throws -> Void) -> AutomaticResult {
+    var removed = Set<String>()
+    var failed = [String]()
+    for item in automatic(candidates) {
+      guard !stopped() else { break }
+      do { try remove(item); removed.insert(item.id) }
+      catch { failed.append(item.id + " · " + error.localizedDescription) }
     }
+    return AutomaticResult(removed: removed, failed: failed,
+      remaining: candidates.filter { !removed.contains($0.id) }.sorted { $0.bytes > $1.bytes })
   }
   private var job: DispatchWorkItem?
   func cancel() { job?.cancel() }
-  func start() {
+  // One explicit click scans the local categories and removes only fully verified
+  // closed-browser web caches. Downloads, apps, attachments and Trash are never automatic.
+  func quickClean() {
     guard !busy else { return }
+    if previewOnly {
+      let outcome = Self.executeAutomatic(items, stopped: { false }, remove: { _ in })
+      items = outcome.remaining
+      selected = []
+      result = (outcome.removed.count, 0, true)
+      spaceReport = tr("模拟：安全缓存已清理，其余建议未勾选。", "Fixture: safe cache cleared, other suggestions unchecked.")
+      return
+    }
     busy = true
     scanning = true
     selected = []
     items = []
     details = ""
     spaceReport = ""
-
+    result = nil
     let scan = FinderScan()
     let work = DispatchWorkItem {
       scan.run()
-      let sorted = scan.items.sorted { $0.bytes > $1.bytes }
+      let before = VolumeUsage.read()
+      let root = fm.homeDirectoryForCurrentUser.appending(path: "Library/Caches")
+      let automatic = Self.executeAutomatic(scan.items, stopped: scan.cancelled) { item in
+        try QuickCacheRemoval.remove(item, approvedRoot: root)
+      }
+      let after = VolumeUsage.read()
+      let stopped = scan.cancelled()
+      let failures = scan.skipped.sorted() + automatic.failed
+      let remaining = automatic.remaining
+      let report: String
+      if before.used != nil, after.used != nil {
+        report = tr("已自动永久清除 \(automatic.removed.count) 项安全缓存。可用空间：\(Hardware.storage(before.available)) → \(Hardware.storage(after.available))。其余建议未勾选，请核对后确认。",
+          "Automatically cleared \(automatic.removed.count) verified caches. Free space: \(Hardware.storage(before.available)) → \(Hardware.storage(after.available)). Other suggestions are unchecked; review and confirm.")
+      } else {
+        report = tr("已自动永久清除 \(automatic.removed.count) 项安全缓存，容量无法核实。其余建议未勾选。",
+          "Automatically cleared \(automatic.removed.count) verified caches; capacity unavailable. Other suggestions are unchecked.")
+      }
       DispatchQueue.main.async {
-        let stopped = scan.cancelled()
-        self.items = stopped ? [] : sorted
+        guard self.job != nil else { return }
+        self.items = remaining
+        self.selected = []
         self.busy = false
         self.scanning = false
-        self.result = (stopped ? -1 : sorted.count, scan.skipped.count, false)
-        self.details = scan.skipped.sorted().joined(separator: "\n")
+        self.result = (automatic.removed.count, failures.count, true)
+        self.details = failures.joined(separator: "\n")
+        self.spaceReport = (stopped ? tr("已停止，以下为部分结果。", "Stopped; partial results. ") : "") + report
         self.job = nil
       }
     }
@@ -592,7 +602,7 @@ final class Cleaner: ObservableObject {
     DispatchQueue.global(qos: .utility).async(execute: work)
   }
   func apply(_ batch: [Candidate]) {
-    guard !busy, !batch.isEmpty,
+    guard !previewOnly, !busy, !batch.isEmpty,
       batch.allSatisfy({
         selected.contains($0.id) && ($0.kind == .trash) == (batch.first?.kind == .trash)
       })

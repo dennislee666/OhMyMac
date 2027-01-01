@@ -124,11 +124,55 @@ private struct NetworkInterfaceCard: View {
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading).card()
   }
 }
+private struct EgressGroupPanel: View {
+  let group: EgressGroup
+  let results: [EgressResult]
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(group == .domestic ? tr("国内目标出口", "Domestic targets") : tr("海外目标出口", "Overseas targets"))
+        .font(.system(size: 11, weight: .semibold)).foregroundColor(muted)
+      ForEach(results.filter { $0.endpoint.group == group }) { row in
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 4) {
+            Text(row.endpoint.label).font(.system(size: 10, weight: .medium))
+            Spacer(minLength: 0)
+            Text(status(row.status)).font(.system(size: 9)).foregroundColor(row.status == .success ? mint : muted)
+          }
+          if let success = row.lastSuccess {
+            Text(success.address).code(11).lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled)
+              .foregroundColor(row.status == .success ? Color.primary : muted)
+            Text((success.family == AF_INET ? "IPv4" : "IPv6") + " · " + (row.status == .success ? tr("成功 ", "OK ") : tr("上次成功 ", "Last OK ")) + success.checkedAt.formatted(date: Calendar.current.isDateInToday(success.checkedAt) ? .omitted : .abbreviated, time: .shortened))
+              .font(.system(size: 9)).foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.7)
+          } else {
+            Text("—").code(11).foregroundColor(muted)
+          }
+        }.help(row.endpoint.source)
+      }
+    }.frame(maxWidth: .infinity, alignment: .topLeading)
+  }
+  func status(_ s: EgressStatus) -> String {
+    switch s {
+    case .waiting: return tr("待查询", "Pending")
+    case .checking: return tr("查询中", "Checking")
+    case .success: return tr("成功", "OK")
+    case .failure: return tr("失败", "Failed")
+    case .offline: return tr("网络不可用", "Offline")
+    }
+  }
+}
 struct NetworkView: View {
+  @ObservedObject var egress: EgressModel
   var monitorVisible = true
   var visibilityChanges: AnyPublisher<Bool, Never>? = nil
   @StateObject private var model = NetworkModel()
-  var frame: NetworkFrame { model.frame }
+  var frame: NetworkFrame {
+    guard egress.fixture else { return model.frame }
+    let samples = (0...30).map { i in NetworkPoint(time: Double(i * 2), rate: NetworkRate(rx: Double((i % 7) + 1) / 5, tx: Double(i % 5) / 8)) }
+    let example = NetworkInterface(name: "enX", index: 1, kind: .physical, label: "Example", medium: .ethernet,
+      addresses: [NetworkAddress(value: "192.0.2.10", family: AF_INET)], enabled: true, running: true,
+      linkActive: true, counter: nil, linkBits: 1_000_000_000)
+    return NetworkFrame(rows: [NetworkRow(interface: example, points: samples)], aggregate: samples, sampledAt: 60, available: true)
+  }
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
@@ -141,21 +185,17 @@ struct NetworkView: View {
           }.padding(12).frame(maxWidth: .infinity, alignment: .leading).card()
           VStack(alignment: .leading, spacing: 7) {
             HStack {
-              Text(tr("公网 IP（对外地址）", "Public IP (external address)")).font(.system(size: 14, weight: .semibold)); Spacer()
-              Button(model.publicLoading ? tr("查询中…", "Checking…") : tr("查询公网 IP", "Check public IP")) { model.refreshPublic() }.disabled(model.publicLoading)
+              Text(tr("公网出口 IP", "Public egress IPs")).font(.system(size: 14, weight: .semibold)); Spacer()
             }
-            HStack {
-              Text("IPv4").foregroundColor(muted); Text(model.publicIPv4 ?? "—").textSelection(.enabled)
-            }.code(12)
-            HStack {
-              Text("IPv6").foregroundColor(muted); Text(model.publicIPv6 ?? "—").textSelection(.enabled)
-            }.code(12)
-            if let checked = model.publicCheckedAt { Text(tr("查询时间 ", "Checked ") + checked.formatted(date: .omitted, time: .standard)).font(.caption2).foregroundColor(muted) }
-            if model.publicChecked && model.publicIPv4 == nil && model.publicIPv6 == nil { Text(tr("无法获取出口地址。", "Egress lookup unavailable.")).font(.system(size: 11)).foregroundColor(muted) }
-            Text(tr("仅点击时通过 HTTPS 请求 ipify.org；服务会看到请求来源 IP。结果是本次请求的出口地址，不代表所有应用均走相同 VPN。", "Manual HTTPS lookup via ipify.org only. The service sees the request source IP. Result is this request’s egress, not necessarily every app’s VPN exit.")).font(.system(size: 10)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 10) {
+              EgressGroupPanel(group: .domestic, results: egress.results)
+              Divider()
+              EgressGroupPanel(group: .international, results: egress.results)
+            }.fixedSize(horizontal: false, vertical: true)
+            Text(tr("启动及网络变化后自动查询；成功约每 15 分钟更新，失败退避。HTTPS 探针可见请求出口 IP。国内/国际指服务分组，并非出口地区；不同请求可能走不同路由。", "Checks on launch/network changes; successful probes refresh ~15 min, failures back off. HTTPS sources see request IP. Groups describe services, not egress locations; routes may differ.")).font(.system(size: 10)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
           }.padding(12).frame(maxWidth: .infinity, alignment: .leading).card()
         }
-        if !frame.available {
+        if !frame.available && !egress.fixture {
           Text(tr("正在读取网卡，或系统统计暂不可用。", "Reading interfaces, or system counters are unavailable.")).font(.caption).foregroundColor(muted)
         }
         Text(tr("网络连接（有线、Wi-Fi 和正在使用的虚拟连接）", "Network connections (wired, Wi-Fi and active virtual)")).font(.system(size: 14, weight: .semibold))
@@ -164,9 +204,9 @@ struct NetworkView: View {
         }
         Text(tr("局域网与隧道地址来自系统；隧道不一定是 VPN。速率为十进制 MB/s（1 MB = 1,000,000 字节）；初次采样、断线、计数重置或不可读时显示空白。", "LAN and tunnel addresses are from the OS; a tunnel does not necessarily mean a VPN. Live rates use decimal MB/s. Initial, interrupted, reset or unavailable counters are blank.")).font(.system(size: 10)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
       }.padding(.bottom, 8)
-    }.onAppear { if monitorVisible { model.start() } }
+    }.onAppear { if monitorVisible && !egress.fixture { model.start() } }
       .onReceive(visibilityChanges ?? Empty<Bool, Never>().eraseToAnyPublisher()) { visible in
-        if visible { model.start() } else { model.stop() }
+        if visible && !egress.fixture { model.start() } else { model.stop() }
       }.onDisappear { model.stop() }
   }
 }

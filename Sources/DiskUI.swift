@@ -4,7 +4,9 @@ private let diskTint = ThemeColors.disk
 private let readTint = mint
 private let writeTint = ThemeColors.blue
 func rateLabel(_ value: Double?) -> String {
-  value.map { String(format: "%.1f MB/s", $0) } ?? "— MB/s"
+  guard let value, value.isFinite, value >= 0 else { return "— MB/s" }
+  if value > 0 && value < 0.05 { return "<0.1 MB/s" }
+  return String(format: "%.1f MB/s", value)
 }
 struct DiskCapacity: View {
   let volume: VolumeUsage?
@@ -54,78 +56,152 @@ struct DiskWideCapacity: View {
     }
   }
 }
+// Disk rates share the resource cards' dashed grid, equal window, inset,
+// typography and line treatment, but retain their own measured MB/s scale.
+private struct DiskLiveTrend: View {
+  let points: [DiskPoint]
+  var readingPeak: Double? {
+    points.compactMap { point -> Double? in
+      guard let rate = point.rate, rate.read.isFinite, rate.write.isFinite,
+        rate.read >= 0, rate.write >= 0 else { return nil }
+      return max(rate.read, rate.write)
+    }.max()
+  }
+  var body: some View {
+    let peak = readingPeak
+    let scale = max(1, peak ?? 0)
+    let end = points.last?.date ?? Date()
+    VStack(spacing: 4) {
+      HStack(spacing: 4) {
+        Text(tr("实时 · 60 秒", "Live · 60 s")).font(.system(size: 12, weight: .medium))
+        Spacer(minLength: 2)
+        Text(tr("峰值", "Peak")).font(.caption).foregroundColor(muted)
+        Text(rateLabel(peak)).code(11).foregroundColor(diskTint)
+      }.lineLimit(1).minimumScaleFactor(0.68)
+      HStack(spacing: 2) {
+        VStack(alignment: .trailing, spacing: 0) {
+          Text(axis(scale)); Spacer(); Text(axis(scale / 2)); Spacer(); Text("0")
+        }.code(9).foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.7).frame(width: 23)
+        Canvas { ctx, size in
+          let layout = MetricPlotGeometry(size)
+          layout.grid(ctx)
+          for (key, tint) in [(\DiskRate.read, readTint), (\DiskRate.write, writeTint)] {
+            var stroke = Path()
+            var dots = Path()
+            var previous: Date?
+            var latest: CGPoint?
+            for point in points {
+              guard let rate = point.rate,
+                (0...60).contains(end.timeIntervalSince(point.date)),
+                rate[keyPath: key].isFinite, rate[keyPath: key] >= 0
+              else { previous = nil; continue }
+              let value = rate[keyPath: key]
+              let p = layout.point(x: 1 - end.timeIntervalSince(point.date) / 60, y: value / scale)
+              if let before = previous, (0...12.5).contains(point.date.timeIntervalSince(before)) {
+                stroke.addLine(to: p)
+              } else {
+                stroke.move(to: p)
+                dots.addEllipse(in: CGRect(x: p.x - 1.7, y: p.y - 1.7, width: 3.4, height: 3.4))
+              }
+              previous = point.date
+              if point.date == end { latest = p }
+            }
+            ctx.stroke(stroke, with: .color(tint.opacity(0.1)), style: StrokeStyle(lineWidth: 4, lineJoin: .round))
+            ctx.stroke(stroke, with: .color(tint), style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+            ctx.fill(dots, with: .color(tint))
+            if let latest {
+              for r: CGFloat in [5.5, 3, 1.4] {
+                ctx.fill(Path(ellipseIn: CGRect(x: latest.x - r, y: latest.y - r, width: 2 * r, height: 2 * r)),
+                  with: .color(r > 4 ? tint.opacity(0.24) : r == 3 ? tint : ThemeColors.pointCenter))
+              }
+            }
+          }
+        }.overlay {
+          if peak == nil { Text(tr("暂无有效采样", "No readings")).font(.caption).foregroundColor(muted) }
+        }.clipped()
+      }.frame(minHeight: 39, maxHeight: 74)
+    }.help(tr("过去 60 秒磁盘读写速度，单位 MB/s（绿色读取，蓝色写入）；缺测不连线。", "Disk read/write throughput over the last 60 seconds, in MB/s (green read, blue write); gaps are not connected."))
+  }
+  private func axis(_ value: Double) -> String {
+    value >= 10 ? String(format: "%.0f", value) : String(format: "%.1f", value)
+  }
+}
+private struct DiskCurrentRates: View {
+  let rate: DiskRate?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(spacing: 4) {
+        Text(tr("磁盘读写", "Disk read/write")).font(.system(size: 12, weight: .medium))
+        Spacer(minLength: 2)
+        Text("MB/s").font(.caption2).foregroundColor(muted)
+      }
+      HStack(spacing: 5) {
+        Label(tr("读取", "Read"), systemImage: "arrow.down").font(.caption).foregroundColor(readTint)
+        Spacer(minLength: 2)
+        Text(rateLabel(rate?.read)).code(11).foregroundColor(rate == nil ? muted : readTint)
+      }.lineLimit(1).minimumScaleFactor(0.78)
+      HStack(spacing: 5) {
+        Label(tr("写入", "Write"), systemImage: "arrow.up").font(.caption).foregroundColor(writeTint)
+        Spacer(minLength: 2)
+        Text(rateLabel(rate?.write)).code(11).foregroundColor(rate == nil ? muted : writeTint)
+      }.lineLimit(1).minimumScaleFactor(0.78)
+    }
+  }
+}
 struct DiskTrend: View {
   let points: [DiskPoint]
   var body: some View {
-    let latest = points.last?.rate
-    let maxRate = max(1, points.compactMap(\.rate).map { max($0.read, $0.write) }.max() ?? 1)
     VStack(alignment: .leading, spacing: 6) {
-      Text(tr("磁盘读写", "Disk read/write")).font(.headline)
-      HStack {
-        Text(tr("读 ", "R ") + rateLabel(latest?.read)).foregroundColor(readTint)
-        Spacer(minLength: 2)
-      }.code(11).lineLimit(1).minimumScaleFactor(0.75)
-      Text(tr("写 ", "W ") + rateLabel(latest?.write)).foregroundColor(writeTint).code(11)
-        .lineLimit(1).minimumScaleFactor(0.75)
-      HStack {
-        Text(String(format: "%.1f MB/s", maxRate)).code(9)
-        Spacer()
-        Text("60s").code(9)
-      }.foregroundColor(muted)
-      Canvas { ctx, area in
-        let end = points.last?.date ?? Date()
-        for i in 0...2 {
-          var grid = Path()
-          let y = area.height * CGFloat(i) / 2
-          grid.move(to: CGPoint(x: 0, y: y))
-          grid.addLine(to: CGPoint(x: area.width, y: y))
-          ctx.stroke(grid, with: .color(ThemeColors.overlay.opacity(0.09)), lineWidth: 1)
-        }
-        for (key, tint) in [(\DiskRate.read, readTint), (\DiskRate.write, writeTint)] {
-          var trace = Path()
-          var connected = false
-          for point in points {
-            guard let rate = point.rate else { connected = false; continue }
-            let x = area.width * CGFloat(1 - end.timeIntervalSince(point.date) / 60)
-            let y = area.height * CGFloat(1 - rate[keyPath: key] / maxRate)
-            let p = CGPoint(x: x, y: y)
-            if connected { trace.addLine(to: p) } else { trace.move(to: p); connected = true }
-            ctx.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)), with: .color(tint))
-          }
-          ctx.stroke(trace, with: .color(tint), style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
-        }
-      }.frame(minHeight: 65, maxHeight: 125).clipped()
-      if latest == nil { Text(tr("采样中 / 无可靠计数", "Sampling / no verified counters")).font(.caption2).foregroundColor(muted) }
+      DiskCurrentRates(rate: points.last?.rate)
+      DiskLiveTrend(points: points)
     }
   }
 }
 struct DiskMetric: View {
   @ObservedObject var model: Monitor
   @Binding var tab: Int
+  var height: CGFloat = 328
   @State private var choice = DiskFrame.totalID
   var body: some View {
     let disk = model.frame.disk
     let device = disk.devices.first { $0.id == choice }
     let id = device?.id ?? DiskFrame.totalID
-    VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 5) {
-        Label(tr("磁盘", "Disk"), systemImage: "internaldrive").font(.headline).foregroundColor(diskTint)
-        Spacer(minLength: 0)
-        Button { tab = 2 } label: { Image(systemName: "arrow.up.right") }.buttonStyle(.plain)
-          .help(tr("查看各磁盘", "View all disks"))
-      }
-      Picker(tr("统计范围", "Scope"), selection: $choice) {
-        Text(tr("本地总计", "Local total")).tag(DiskFrame.totalID)
-        ForEach(disk.devices) { d in Text(d.id + " · " + d.name).tag(d.id) }
-      }.labelsHidden().controlSize(.small)
-      DiskCapacity(volume: device?.usage ?? (device == nil ? disk.usage : nil))
-      Text(tr("本机磁盘 · 不含网络盘", "Local drives · excludes network"))
-        .font(.caption2).foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
+    let volume = device != nil ? device?.usage : disk.usage
+    let points = disk.points[id] ?? []
+    let percent = volume?.percentUsed
+    let usageText = volume.flatMap { value in
+      value.used.map { Hardware.storage($0) + " / " + Hardware.storage(value.capacity) }
+    } ?? "—"
+    VStack(alignment: .leading, spacing: MetricCardLayout.spacing(height)) {
+      MetricHeader(title: tr("磁盘", "Disk"), value: percent, unavailable: tr("不可用", "Unavailable"), tint: diskTint,
+        symbol: "internaldrive", height: height)
+        .overlay(alignment: .topTrailing) {
+          Button { tab = 2 } label: {
+            Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium)).foregroundColor(muted)
+          }.buttonStyle(.plain).help(tr("查看各磁盘", "View all disks")).accessibilityLabel(tr("查看各磁盘", "View all disks"))
+        }
+      Text(tr("已用  ", "Used  ") + usageText)
+        .font(.system(size: 12, weight: .medium)).foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
+      DiskLiveTrend(points: points).frame(height: MetricCardLayout.trendHeight(height))
       Divider()
-      DiskTrend(points: disk.points[id] ?? [])
-      Spacer(minLength: 0)
-    }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(diskTint.opacity(0.035), in: RoundedRectangle(cornerRadius: 16)).card()
+      VStack(alignment: .leading, spacing: MetricCardLayout.compact(height) ? 5 : 7) {
+        DiskCurrentRates(rate: points.last?.rate)
+        HStack(spacing: 4) {
+          Text(tr("可用", "Free")).font(.caption).foregroundColor(muted)
+          Spacer(minLength: 2)
+          Text(volume.flatMap { $0.used != nil ? Hardware.storage($0.available) : nil } ?? "—").code(12).foregroundColor(volume?.used == nil ? muted : diskTint)
+        }.lineLimit(1).minimumScaleFactor(0.75)
+        Picker(tr("统计范围", "Scope"), selection: $choice) {
+          Text(tr("本地总计", "Local total")).tag(DiskFrame.totalID)
+          ForEach(disk.devices) { d in Text(d.id + " · " + d.name).tag(d.id) }
+        }.labelsHidden().controlSize(.small).help(tr("本机物理磁盘，不含网络盘", "Local physical drives, excludes network"))
+        Text(tr("本机磁盘 · 不含网络盘", "Local drives · excludes network"))
+          .font(.caption2).foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
+      }
+    }.metricCard(tint: diskTint, height: height)
+      .onChange(of: disk.devices.map(\.id)) { ids in
+        if choice != DiskFrame.totalID && !ids.contains(choice) { choice = DiskFrame.totalID }
+      }
   }
 }
 struct DiskOverview: View {

@@ -56,8 +56,7 @@ private struct StartupRowView: View {
   }
 }
 struct StartupView: View {
-  @StateObject private var model: StartupModel
-  init(fixture: Bool = false) { _model = StateObject(wrappedValue: StartupModel(fixture: fixture)) }
+  @ObservedObject var model: StartupModel
   @State private var scope: StartupScope?
   @State private var showAll = false
   @State private var hideApple = false
@@ -74,8 +73,8 @@ struct StartupView: View {
       return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || item.searchable.localizedCaseInsensitiveContains(query)
     }
   }
-  func openLoginItems() {
-    guard !model.fixture else { return }
+  static func openLoginItems(fixture: Bool) {
+    guard !fixture else { return }
     if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"),
       NSWorkspace.shared.open(url) { return }
     if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") {
@@ -93,7 +92,6 @@ struct StartupView: View {
         }
         Spacer()
         if model.scanning { ProgressView().controlSize(.small) }
-        Button(tr("重新读取", "Refresh")) { model.refresh() }.disabled(model.scanning)
       }
       HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 4) {
@@ -102,8 +100,6 @@ struct StartupView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         Spacer()
-        Button(tr("打开登录项设置", "Open Login Items")) { openLoginItems() }
-          .buttonStyle(.borderedProminent).tint(mint)
       }.padding(10).card()
       HStack(spacing: 8) {
         Picker("", selection: $scope) {

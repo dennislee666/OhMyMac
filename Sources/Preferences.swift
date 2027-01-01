@@ -31,11 +31,15 @@ enum Preferences {
   static var useChinese: Bool {
     chinese(UserDefaults.standard.string(forKey: languageKey) ?? "auto")
   }
+  static func versionLabel(release: String, build: String) -> String {
+    let display = release == "1.0.0" ? "1.0" : release
+    return "\(display) (\(build))"
+  }
   static var version: String {
     let info = Bundle.main.infoDictionary
-    let release = info?["CFBundleShortVersionString"] as? String ?? "1.7.0"
-    let build = info?["CFBundleVersion"] as? String ?? "10"
-    return "\(release) (\(build))"
+    let release = info?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+    let build = info?["CFBundleVersion"] as? String ?? "11"
+    return versionLabel(release: release, build: build)
   }
 }
 func tr(_ zh: String, _ en: String) -> String { Preferences.useChinese ? zh : en }
