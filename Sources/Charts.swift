@@ -1,0 +1,301 @@
+import SwiftUI
+
+struct ProcessMeter: View {
+  let row: TaskRow
+  let index: Int
+  let scale: Double
+  let active: Bool
+  var body: some View {
+    HStack(spacing: 6) {
+      if let value = row.metric(index) {
+        Capsule().fill(.white.opacity(0.08)).frame(width: 55, height: 5)
+          .overlay(alignment: .leading) {
+            Capsule().fill(colors[index].opacity(active ? 1 : 0.74)).frame(
+              width: 55 * value / scale)
+          }
+        Text(index == 2 ? size(row.ram) : percent(value)).code()
+          .foregroundColor(active ? colors[index] : .white)
+          .lineLimit(1).minimumScaleFactor(0.8).frame(width: 87, alignment: .trailing)
+      } else {
+        Text("—").foregroundColor(muted).help(tr("没有有效的进程计数", "No valid process counter"))
+      }
+    }.frame(width: 148, alignment: .trailing)
+  }
+}
+
+private struct Dial: View {
+  let index: Int
+  let value: Double?
+  var body: some View {
+    let color = colors[index]
+    ZStack {
+      Circle().stroke(.white.opacity(0.085), lineWidth: 6)
+      if let value, value > 0 {
+        Circle().trim(from: 0, to: value / 100)
+          .stroke(
+            AngularGradient(colors: [color.opacity(0.55), color, color], center: .center),
+            style: StrokeStyle(lineWidth: 6, lineCap: .round)
+          )
+          .rotationEffect(.degrees(-90)).shadow(color: color.opacity(0.26), radius: 4)
+      }
+      Image(systemName: symbols[index]).font(.system(size: 22, weight: .medium)).foregroundColor(
+        value == nil ? muted : color)
+    }.frame(width: 56, height: 56).padding(4).accessibilityHidden(true)
+  }
+}
+
+private struct Plot: View, Equatable {
+  let series: Series
+  static func == (a: Plot, b: Plot) -> Bool {
+    a.series.now == b.series.now && a.series.duration == b.series.duration
+      && a.series.index == b.series.index
+  }
+  var body: some View {
+    Canvas { ctx, s in
+      let color = colors[series.index]
+      let w = max(1, s.width - 10)
+      let h = max(1, s.height - 12)
+      func position(_ v: Series.Vertex) -> CGPoint {
+        CGPoint(x: 5 + w * series.fraction(v.date), y: 6 + h * (1 - v.value / 100))
+      }
+      var grid = Path()
+      for i in 0...4 {
+        let y = 6 + h * CGFloat(i) / 4
+        grid.move(to: CGPoint(x: 5, y: y))
+        grid.addLine(to: CGPoint(x: 5 + w, y: y))
+      }
+      for i in 0...4 {
+        let x = 5 + w * CGFloat(i) / 4
+        grid.move(to: CGPoint(x: x, y: 6))
+        grid.addLine(to: CGPoint(x: x, y: h + 6))
+      }
+      ctx.stroke(
+        grid, with: .color(.white.opacity(0.13)), style: StrokeStyle(lineWidth: 0.65, dash: [2, 3]))
+      var stroke = Path()
+      var area = Path()
+      var dots = Path()
+      for segment in series.segments {
+        guard let start = segment.first, let end = segment.last else { continue }
+        let a = position(start)
+        let b = position(end)
+        if segment.count == 1 {
+          dots.addEllipse(in: CGRect(x: a.x - 1.7, y: a.y - 1.7, width: 3.4, height: 3.4))
+          continue
+        }
+        stroke.move(to: a)
+        area.move(to: a)
+        for point in segment.dropFirst() {
+          let p = position(point)
+          stroke.addLine(to: p)
+          area.addLine(to: p)
+        }
+        area.addLine(to: CGPoint(x: b.x, y: h + 6))
+        area.addLine(to: CGPoint(x: a.x, y: h + 6))
+        area.closeSubpath()
+      }
+      let peakY = h * (1 - (series.peak ?? 0) / 100)
+      ctx.fill(
+        area,
+        with: .linearGradient(
+          Gradient(colors: [color.opacity(0.32), color.opacity(0.02)]),
+          startPoint: CGPoint(x: 0, y: peakY), endPoint: CGPoint(x: 0, y: h + 6)))
+      ctx.stroke(
+        stroke, with: .color(color.opacity(0.10)),
+        style: StrokeStyle(lineWidth: 4, lineJoin: .round))
+      ctx.stroke(
+        stroke, with: .color(color),
+        style: StrokeStyle(
+          lineWidth: series.duration == 60 ? 1.9 : 1.3, lineCap: .round, lineJoin: .round))
+      ctx.fill(dots, with: .color(color))
+      if let end = series.segments.last?.last, end.date == series.now {
+        let p = position(end)
+        for r: CGFloat in [5.5, 3, 1.4] {
+          ctx.fill(
+            Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)),
+            with: .color(r > 4 ? color.opacity(0.24) : r == 3 ? color : .white))
+        }
+      }
+    }
+  }
+}
+
+private struct Trend: View {
+  let series: Series
+  @State private var hover: Double?
+  private static let format: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "HH:mm:ss"
+    return f
+  }()
+  func label(_ date: Date) -> String { String(Self.format.string(from: date).prefix(5)) }
+  var body: some View {
+    let tint = colors[series.index]
+    let long = series.duration > 60
+    let hit = hover.flatMap { series.nearest($0) }
+    let value = hit?.values[series.index]
+    VStack(spacing: 4) {
+      HStack(spacing: 4) {
+        Text(long ? tr("最近 10 小时", "Last 10 hours") : tr("实时 · 60 秒", "Live · 60 s")).font(
+          .system(size: 12, weight: .medium))
+        Spacer()
+        if let hover {
+          let time = hit?.date ?? series.now.addingTimeInterval((hover - 1) * series.duration)
+          Text(Self.format.string(from: time)).code(11).foregroundColor(muted)
+          Text(value == nil ? tr("缺测", "No data") : percent(value)).code(11).foregroundColor(tint)
+        } else {
+          Text(tr("峰值", "Peak")).font(.caption).foregroundColor(muted)
+          Text(percent(series.peak)).code(11).foregroundColor(tint)
+        }
+      }
+      HStack(spacing: 2) {
+        VStack(alignment: .trailing, spacing: 0) {
+          Text("100")
+          Spacer()
+          Text("50")
+          Spacer()
+          Text("0")
+        }.code(9).foregroundColor(muted).frame(width: 20)
+        Plot(series: series).equatable()
+          .overlay {
+            if series.peak == nil {
+              Text(tr("暂无有效采样", "No readings")).font(.caption).foregroundColor(muted)
+            } else if long, let first = series.segments.first?.first,
+              series.fraction(first.date) > 0.77
+            {
+              Text(tr("正在积累历史数据", "Building history")).font(.caption).foregroundColor(muted)
+            }
+          }
+          .overlay {
+            GeometryReader { proxy in
+              let w = max(1, proxy.size.width - 10)
+              Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+                switch phase {
+                case .active(let p): hover = min(1, max(0, (p.x - 5) / w))
+                case .ended: hover = nil
+                }
+              }
+              if let hover {
+                let x = 5 + w * (hit.map { series.fraction($0.date) } ?? hover)
+                Rectangle().fill(tint.opacity(0.6)).frame(width: 1).offset(x: x).allowsHitTesting(
+                  false)
+                if let value {
+                  Circle().fill(tint).overlay(Circle().stroke(.white, lineWidth: 1))
+                    .frame(width: 7, height: 7)
+                    .position(x: x, y: 6 + (proxy.size.height - 12) * (1 - value / 100))
+                    .allowsHitTesting(false)
+                }
+              }
+            }
+          }
+      }.frame(minHeight: long ? 55 : 39, maxHeight: long ? 170 : 74)
+      if long {
+        HStack {
+          Text(label(series.now.addingTimeInterval(-36000)))
+          Spacer()
+          Text(label(series.now.addingTimeInterval(-18000)))
+          Spacer()
+          Text(label(series.now))
+        }.code(10).foregroundColor(muted).padding(.leading, 24)
+      }
+    }.accessibilityElement(children: .combine)
+  }
+}
+struct Metric: View {
+  @ObservedObject var model: Monitor
+  let index: Int
+  var body: some View {
+    let frame = model.frame
+    let value = frame.sample.values[index]
+    let tint = colors[index]
+    let memory =
+      (value.map { size(UInt64(Double(physical) * $0 / 100)) } ?? "—") + " / " + size(physical)
+    let details = [
+      tr(
+        "\(ProcessInfo.processInfo.activeProcessorCount) 个逻辑核心",
+        "\(ProcessInfo.processInfo.activeProcessorCount) logical cores"), model.chip, memory,
+    ]
+    VStack(alignment: .leading, spacing: 10) {
+      HStack(spacing: 10) {
+        Dial(index: index, value: value)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(titles[index]).font(.headline).foregroundColor(tint)
+          Text(
+            value == nil
+              ? (index == 1 ? tr("不可用", "Unavailable") : tr("采样中", "Sampling")) : percent(value)
+          )
+          .font(.system(size: value == nil ? 23 : 34, weight: .semibold, design: .rounded))
+          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+        }
+        Spacer(minLength: 0)
+      }
+      Text(index == 2 ? tr("已用  ", "Used  ") + memory : details[index]).font(
+        .system(size: 12, weight: .medium)
+      )
+      .foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
+      Trend(series: frame.live[index])
+      Divider()
+      Trend(series: frame.archive[index])
+    }.padding(14).frame(maxWidth: .infinity).background(
+      LinearGradient(
+        colors: [tint.opacity(0.085), .clear], startPoint: .topLeading, endPoint: .center),
+      in: RoundedRectangle(cornerRadius: 16)
+    ).card()
+  }
+}
+
+struct ShareMeter: View {
+  let row: TaskRow
+  let index: Int
+  let capacity: MachineCapacity
+  static func width(_ index: Int) -> CGFloat { index == 2 ? 232 : 136 }
+  var body: some View {
+    let value = capacity.share(row, index)
+    let tint = colors[index]
+    let label =
+      value.map(MachineCapacity.label)
+      ?? (index == 1 ? tr("不可用", "Unavailable") : tr("等待采样", "Sampling"))
+    let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+    HStack(spacing: 8) {
+      ZStack {
+        shape.fill(value == nil ? Color.white.opacity(0.028) : tint.opacity(0.09))
+        if let value {
+          GeometryReader { geo in
+            let length = geo.size.width * min(value, 100) / 100
+            Rectangle().fill(tint.opacity(0.32))
+              .overlay(alignment: .trailing) {
+                Rectangle().fill(tint).frame(width: min(length, 2))
+              }
+              .frame(width: length)
+          }.clipShape(shape)
+        }
+        shape.strokeBorder(
+          value == nil ? .white.opacity(0.08) : tint.opacity(0.21), lineWidth: 0.75)
+        Text(label).font(.system(size: 12, weight: .semibold, design: .monospaced))
+          .foregroundColor(value == nil ? muted : .white)
+          .shadow(color: .black.opacity(0.6), radius: 1)
+      }.frame(width: 136, height: 23)
+      if index == 2 {
+        Text(size(row.ram)).code().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.8)
+          .frame(width: 88, alignment: .trailing)
+      }
+    }.frame(width: Self.width(index))
+      .help(
+        index == 1 && value == nil
+          ? tr(
+            "系统未提供可信的进程 GPU 整机占比，累计运行时间不能代表设备容量。",
+            "No reliable per-process GPU capacity share. Runtime alone cannot establish this value."
+          )
+          : [
+            tr("进程 CPU 用量除以逻辑核心数", "CPU usage divided by logical core count"),
+            tr("占整机 GPU 总容量", "Share of total GPU capacity"),
+            tr(
+              "进程常驻内存除以物理总内存，共享页可能重复计入",
+              "Resident memory divided by physical RAM. Shared pages may be counted more than once."
+            ),
+          ][index]
+      )
+      .accessibilityElement(children: .combine)
+      .accessibilityLabel(
+        titles[index] + tr(" 整机占比 ", " share") + label + (index == 2 ? " " + size(row.ram) : ""))
+  }
+}

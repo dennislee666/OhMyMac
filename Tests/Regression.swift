@@ -1,0 +1,148 @@
+import Foundation
+import SQLite3
+
+func regression(_ temp: URL) throws {
+  let now = Date()
+  precondition(Preferences.interval(0) == 3 && Preferences.interval(11) == 3)
+  precondition((3...10).allSatisfy { Preferences.interval($0) == $0 })
+  precondition(
+    Preferences.chinese("auto", preferred: "zh-Hant-TW")
+      && Preferences.chinese("auto", preferred: "zh_CN"))
+  precondition(
+    !Preferences.chinese("auto", preferred: "de-DE") && !Preferences.chinese("auto", preferred: nil)
+  )
+  precondition(
+    !Preferences.chinese("en", preferred: "zh") && Preferences.chinese("zh", preferred: "en-US"))
+  let legacyFile = temp.appending(path: "old.sqlite3")
+  var db: OpaquePointer?
+  precondition(sqlite3_open(legacyFile.path, &db) == SQLITE_OK)
+  precondition(
+    sqlite3_exec(
+      db, "CREATE TABLE samples(t REAL PRIMARY KEY,c REAL,g REAL,m REAL) WITHOUT ROWID", nil, nil,
+      nil) == SQLITE_OK)
+  precondition(
+    sqlite3_exec(
+      db, "INSERT INTO samples VALUES(\(now.timeIntervalSinceReferenceDate-10),23,0,45)", nil, nil,
+      nil) == SQLITE_OK)
+  sqlite3_close(db)
+  let upgraded = History(temp.appending(path: "old.json"), now: now)
+  precondition(upgraded.points.first?.cadence == 2 && upgraded.points.first?.values[0] == 23)
+  upgraded.append(Sample(date: now, values: [1, 2, 3], cadence: 10))
+  upgraded.flush()
+  precondition(
+    History(temp.appending(path: "old.json"), now: now).points.map(\.cadence) == [2, 10])
+  let slow = History(temp.appending(path: "slow.json"), now: now)
+  for age in [40, 20, 10, 0] {
+    slow.append(
+      Sample(date: now.addingTimeInterval(-Double(age)), values: [20, nil, 50], cadence: 10))
+  }
+  slow.flush()
+  let stored = History(temp.appending(path: "slow.json"), now: now)
+  let trend = Series(stored.points, index: 0, now: now, duration: 60)
+  precondition(stored.points.count == 4 && stored.points.last?.cadence == 10)
+  precondition(trend.segments.count == 2 && trend.nearest(0.94)?.values[0] == 20)
+  precondition(TaskRow.delta(0, 10_000_000_000, nanoseconds: 1e10, limit: 12.5) == 100)
+  let preview = Monitor(persist: false, run: false)
+  preview.setInterval(10)
+  precondition(preview.seconds == 10 && preview.timer?.timeInterval == 10)
+  let original = preview.timer
+  preview.setInterval(3)
+  precondition(original?.isValid == false && preview.timer?.timeInterval == 3)
+  preview.stop()
+  print(
+    "PASS language selection, live timer replacement, 10s sampling, persistent cadence and gaps")
+  func sample(_ seconds: Double, _ cpu: Double?, _ gpu: Double? = nil) -> Sample {
+    Sample(date: now.addingTimeInterval(seconds), values: [cpu, gpu, 64])
+  }
+  let input = [
+    sample(-10, 0, 100), sample(-8, 99, 0), sample(-6, nil, 0), sample(-4, 3), sample(-2, 8),
+    sample(0, 1),
+  ]
+  let plot = Series(input, index: 0, now: now, duration: 60, columns: 1)
+  precondition(plot.peak == 99 && plot.segments.count == 2)
+  precondition(plot.segments.first?.first?.value == 0 && plot.segments.last?.last?.value == 1)
+  precondition(plot.nearest(0.9)?.values[0] == nil && plot.nearest(1)?.values[0] == 1)
+  precondition(plot.nearest(0.1) == nil)
+  precondition(
+    Series([sample(-10, 1), sample(0, 2)], index: 0, now: now, duration: 60).segments.count == 2)
+  precondition(sample(0, -1, 101).values == [nil, nil, 64])
+  precondition(validLoad(.nan) == nil && validLoad(0) == 0 && validLoad(100) == 100)
+  let file = temp.appending(path: "upgrade.json")
+  try JSONEncoder().encode([sample(-180, 3), sample(-150, 0), sample(-36002, 99)]).write(to: file)
+  let history = History(file, now: now)
+  precondition(history.points.count == 2 && history.points.last?.legacy == true)
+  input.forEach(history.append)
+  history.flush()
+  let restored = History(file, now: now)
+  precondition(!restored.failed && restored.points.count == 8)
+  precondition(restored.points[4].values == [nil, 0, 64])
+  restored.append(sample(-3, 50))
+  restored.flush()
+  let rollback = History(file, now: now)
+  precondition(rollback.points.last?.values[0] == 50 && rollback.points.count == 7)
+  let bad = History(temp.appending(path: "large/unwritable.json"))
+  bad.append(sample(0, 1))
+  bad.flush()
+  precondition(bad.failed && bad.points.count == 1)
+  let full = (0...18000).map { i in
+    sample(Double(i - 18000) * 2, i == 5321 ? 100 : Double(i % 21), 0)
+  }
+  let start = ProcessInfo.processInfo.systemUptime
+  let f = Frame(full)
+  let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
+  precondition(f.archive[0].segments.count == 1 && f.archive[0].segments[0].count <= 724)
+  precondition(f.archive[0].segments[0].contains(where: { $0.value == 100 }))
+  precondition(f.live[0].samples.count == 31 && f.live[1].peak == 0)
+  print(
+    "PASS time, gaps, hover, persistence, rollback, missing vs zero, 18001 samples ->",
+    f.archive[0].segments[0].count, "vertices; frame ms", ms)
+  func row(_ pid: Int32, _ cpu: Double?) -> TaskRow {
+    TaskRow(pid: pid, born: 1, name: "test", ram: UInt64(pid), cpu: cpu, gpu: cpu, allowed: false)
+  }
+  let rows = [row(3, nil), row(2, 0), row(1, 0), row(4, 240)]
+  for i in 0..<2 {
+    precondition(
+      rows.sorted { $0.precedes($1, key: i, descending: true) }.map(\.pid) == [4, 1, 2, 3])
+    precondition(
+      rows.sorted { $0.precedes($1, key: i, descending: false) }.map(\.pid) == [1, 2, 4, 3])
+  }
+  precondition(
+    rows.sorted { $0.precedes($1, key: 2, descending: true) }.map(\.pid) == [4, 3, 2, 1])
+  precondition(TaskRow.delta(0, 0, nanoseconds: 1e9) == 0)
+  precondition(TaskRow.delta(100, 0, nanoseconds: 1e9) == nil)
+  precondition(TaskRow.delta(0, .max, nanoseconds: 1e9) == nil)
+  precondition(TaskRow.delta(0, 2_000_000_000, nanoseconds: 1e9) == 200)
+  precondition(TaskRow.delta(0, 10, nanoseconds: 6e9) == nil)
+  precondition(Hardware.storage(251_000_000_000) == "251.0 GB")
+  let capacity = MachineCapacity(threads: 10, bytes: 16 << 30)
+  let busy = TaskRow(pid: 5, born: 1, name: "busy", ram: 4 << 30, cpu: 250, gpu: 72, allowed: false)
+  precondition(capacity.share(busy, 0) == 25 && capacity.share(busy, 2) == 25)
+  precondition(capacity.share(busy, 1) == nil)
+  precondition(capacity.share(row(1, 100), 0) == 10 && capacity.share(row(1, 1000), 0) == 100)
+  precondition(capacity.share(row(1, 0), 0) == 0 && capacity.share(row(1, nil), 0) == nil)
+  precondition(MachineCapacity(threads: 0, bytes: 0).share(busy, 2) == nil)
+  precondition(MachineCapacity.label(0) == "0.00%" && MachineCapacity.label(0.001) == "<0.01%")
+  var known = row(8, 0)
+  known.deviceGPUPercent = 0
+  var active = row(9, nil)
+  active.deviceGPUPercent = 60
+  var invalid = row(10, nil)
+  invalid.deviceGPUPercent = 104
+  precondition(capacity.share(invalid, 1) == nil)
+  let measured = [busy, known, active]
+  for reverse in [true, false] {
+    let ids = measured.sorted { $0.precedes($1, key: 1, descending: reverse, capacity: capacity) }
+      .map(\.pid)
+    precondition(ids == (reverse ? [9, 8, 5] : [8, 9, 5]))
+  }
+  for key in [0, 2] {
+    let low = row(1, 0.021)
+    let high = row(2, 0.022)
+    precondition(
+      MachineCapacity.label(capacity.share(low, key)!)
+        == MachineCapacity.label(capacity.share(high, key)!))
+    precondition(high.precedes(low, key: key, descending: true, capacity: capacity))
+  }
+  print("PASS whole-machine shares, unavailable GPU, unrounded sorting and tiny values")
+  print("PASS CPU/GPU deltas, sorting and PID tie break")
+}

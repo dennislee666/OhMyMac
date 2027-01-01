@@ -1,0 +1,84 @@
+#include "Probe.h"
+#include <libproc.h>
+#include <mach/mach.h>
+#include <string.h>
+#include <unistd.h>
+static uint64_t birth(struct proc_bsdinfo *b) {
+  return b->pbi_start_tvsec * 1000000 + b->pbi_start_tvusec;
+}
+int sameProcess(int pid, uint64_t born) {
+  struct proc_bsdinfo b;
+  return pid > 1 && pid != getpid() &&
+         proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, sizeof b) == sizeof b &&
+         b.pbi_uid == getuid() && birth(&b) == born;
+}
+int snapshot(Row *rows, int capacity) {
+  int ids[capacity], n = proc_listallpids(ids, sizeof ids), count = 0;
+  for (int i = 0; i < n && i < capacity; i++) {
+    struct proc_taskallinfo info;
+    if (ids[i] <= 0 || proc_pidinfo(ids[i], PROC_PIDTASKALLINFO, 0, &info,
+                                    sizeof info) != sizeof info)
+      continue;
+    Row *r = &rows[count++];
+    r->pid = ids[i];
+    r->uid = info.pbsd.pbi_uid;
+    r->born = birth(&info.pbsd);
+    r->cpu = info.ptinfo.pti_total_user + info.ptinfo.pti_total_system;
+    r->ram = info.ptinfo.pti_resident_size;
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(r->pid, path, sizeof path) > 0 && strrchr(path, '/'))
+      strlcpy(r->name, strrchr(path, '/') + 1, sizeof r->name);
+    else if (proc_name(r->pid, r->name, sizeof r->name) <= 0)
+      strlcpy(r->name, info.pbsd.pbi_comm, sizeof r->name);
+    r->gpu = UINT64_MAX;
+    mach_port_t t;
+    if (task_name_for_pid(mach_task_self(), r->pid, &t) == KERN_SUCCESS) {
+      task_power_info_v2_data_t p = {0};
+      mach_msg_type_number_t cnt = TASK_POWER_INFO_V2_COUNT;
+      if (!task_info(t, TASK_POWER_INFO_V2, (task_info_t)&p, &cnt))
+        r->gpu = p.gpu_energy.task_gpu_utilisation;
+      mach_port_deallocate(mach_task_self(), t);
+    }
+  }
+  return count;
+}
+double cpuLoad(void) {
+  static unsigned last[CPU_STATE_MAX];
+  static int ready;
+  host_cpu_load_info_data_t h;
+  mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
+  mach_port_t host = mach_host_self();
+  int err = host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&h, &n);
+  mach_port_deallocate(mach_task_self(), host);
+  if (err) {
+    ready = 0;
+    return -1;
+  }
+  uint64_t total = 0, idle = 0;
+  for (int i = 0; i < CPU_STATE_MAX; i++) {
+    unsigned delta = h.cpu_ticks[i] - last[i];
+    last[i] = h.cpu_ticks[i];
+    total += delta;
+    if (i == CPU_STATE_IDLE)
+      idle = delta;
+  }
+  if (!ready) {
+    ready = 1;
+    return -1;
+  }
+  return total ? 100.0 * (total - idle) / total : -1;
+}
+uint64_t usedMemory(void) {
+  vm_statistics64_data_t v;
+  mach_msg_type_number_t n = HOST_VM_INFO64_COUNT;
+  mach_port_t host = mach_host_self();
+  int err = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&v, &n);
+  mach_port_deallocate(mach_task_self(), host);
+  if (err)
+    return UINT64_MAX;
+  uint64_t pages =
+      (uint64_t)v.internal_page_count + v.wire_count + v.compressor_page_count;
+  if (pages < v.purgeable_count)
+    return UINT64_MAX;
+  return (pages - v.purgeable_count) * vm_kernel_page_size;
+}
