@@ -100,13 +100,26 @@ import AppKit
     precondition(!cleaner.busy)
     print("PASS history, file thresholds, symlink exclusion, identity, selection, trash scope")
     try regression(temp)
+    var reader = CoreReader()
+    let initial = reader.read()
+    precondition(!initial.isEmpty && initial.allSatisfy { $0 == nil })
     let r = Reader()
     _ = cpuLoad()
     _ = r.tasks()
     Thread.sleep(forTimeInterval: 2)
     let cpu = cpuLoad()
     let ram = usedMemory()
-    let gpu = gpuLoad()
+    let device = GPUReading.read()
+    let gpu = device.load
+    let cores = reader.read()
+    let observed = cores.compactMap { $0 }
+    precondition(
+      cores.count == initial.count && !observed.isEmpty
+        && observed.allSatisfy { (0...100).contains($0) })
+    precondition(reader.read(reset: true).allSatisfy { $0 == nil })
+    print(
+      "Logical CPUs", cores.count, observed.map { percent($0) }, "GPU cores", device.count ?? 0,
+      "reported individually", device.cores.count, "stages", device.stages.map(percent))
     let tasks = r.tasks()
     print(
       "CPU", cpu, "GPU", percent(gpu), "RAM", size(ram), "processes", tasks.count, "GPU available",

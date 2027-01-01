@@ -212,6 +212,101 @@ private struct Trend: View {
     }.accessibilityElement(children: .combine)
   }
 }
+private struct CoreBars: View {
+  let cpu: Bool
+  let frame: Frame
+  @State private var hover: Int?
+  @State private var plotWidth: CGFloat = 0
+  private var perCore: Bool { cpu || frame.gpu.cores.contains { $0 != nil } }
+  private var values: [Double?] {
+    if cpu { return frame.cpuCores }
+    return perCore ? frame.gpu.cores : frame.gpu.stages
+  }
+  private func label(_ i: Int) -> String {
+    if perCore { return String(i + 1) }
+    return [tr("设备", "Device"), tr("渲染", "Renderer"), tr("分块", "Tiler")][i]
+  }
+  private func name(_ i: Int) -> String {
+    guard perCore else { return label(i) }
+    return cpu ? tr("逻辑核心 \(i+1)", "CPU \(i+1)") : tr("GPU 核心 \(i+1)", "GPU \(i+1)")
+  }
+  private func number(_ value: Double?) -> String {
+    guard let value else { return "--" }
+    if value > 0 && value < 1 { return "<1%" }
+    return String(format: "%.0f%%", value)
+  }
+
+  var body: some View {
+    let readings = values
+    let tint = colors[cpu ? 0 : 1]
+    VStack(spacing: 4) {
+      HStack(spacing: 4) {
+        Text(perCore ? tr("逐核占用", "Core load") : tr("GPU 分项负载", "GPU activity"))
+          .font(.system(size: 12, weight: .medium))
+        Spacer(minLength: 2)
+        if let hover, readings.indices.contains(hover) {
+          Text(name(hover) + " · " + percent(readings[hover])).foregroundColor(tint)
+        } else {
+          if perCore && plotWidth > 0 && CGFloat(readings.count) * 25 > plotWidth {
+            Label(tr("横向滚动", "Scroll"), systemImage: "arrow.left.and.right").foregroundColor(muted)
+          } else {
+            Text(perCore ? "0 – 100%" : tr("未提供逐核读数", "No per-core data")).foregroundColor(muted)
+          }
+        }
+      }.font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+      GeometryReader { proxy in
+        if readings.isEmpty || (!perCore && readings.allSatisfy({ $0 == nil })) {
+          Text(tr("暂无有效采样", "No readings")).font(.caption).foregroundColor(muted)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+          let visibleCount = min(readings.count, max(1, Int(proxy.size.width / 25)))
+          let width = proxy.size.width / CGFloat(visibleCount)
+          ScrollView(.horizontal, showsIndicators: visibleCount < readings.count) {
+            LazyHStack(spacing: 0) {
+              ForEach(readings.indices, id: \.self) { i in
+                let value = readings[i]
+                let focus = hover == i
+                VStack(spacing: 5) {
+                  Text(number(value)).code(perCore ? 10 : 11).foregroundColor(
+                    value == nil ? muted : tint
+                  )
+                  .lineLimit(1).minimumScaleFactor(0.7)
+                  GeometryReader { gauge in
+                    let filled = gauge.size.height * CGFloat((value ?? 0) / 100)
+                    let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    ZStack(alignment: .bottom) {
+                      shape.fill(tint.opacity(focus ? 0.17 : 0.07))
+                      if filled > 0 {
+                        LinearGradient(
+                          colors: [tint, tint.opacity(0.44)], startPoint: .top, endPoint: .bottom
+                        )
+                        .frame(height: filled)
+                        .overlay(alignment: .top) {
+                          Rectangle().fill(tint).frame(height: min(1.5, filled))
+                        }.clipShape(RoundedRectangle(cornerRadius: min(4, filled / 2)))
+                      }
+                    }.clipShape(shape)
+                  }.frame(width: min(perCore ? 28 : 48, width * 0.6))
+                  Text(label(i)).code(10).foregroundColor(focus ? .white : muted)
+                }.frame(width: width, height: proxy.size.height)
+                  .contentShape(Rectangle())
+                  .onHover { inside in
+                    if inside { hover = i } else if hover == i { hover = nil }
+                  }
+                  .help(name(i) + " · " + percent(value))
+                  .accessibilityElement(children: .ignore)
+                  .accessibilityLabel(name(i) + " " + percent(value))
+              }
+            }
+          }
+          .onAppear { plotWidth = proxy.size.width }
+          .onChange(of: proxy.size.width) { plotWidth = $0 }
+        }
+      }.frame(minHeight: 72, maxHeight: 187)
+    }
+  }
+}
+
 struct Metric: View {
   @ObservedObject var model: Monitor
   let index: Int
@@ -221,10 +316,12 @@ struct Metric: View {
     let tint = colors[index]
     let memory =
       (value.map { size(UInt64(Double(physical) * $0 / 100)) } ?? "—") + " / " + size(physical)
+    let cpuCount =
+      frame.cpuCores.isEmpty ? ProcessInfo.processInfo.processorCount : frame.cpuCores.count
+    let gpuCount = frame.gpu.count.map { tr(" · \($0) 核", " · \($0) cores") } ?? ""
     let details = [
-      tr(
-        "\(ProcessInfo.processInfo.activeProcessorCount) 个逻辑核心",
-        "\(ProcessInfo.processInfo.activeProcessorCount) logical cores"), model.chip, memory,
+      tr("\(cpuCount) 个逻辑核心", "\(cpuCount) logical cores"),
+      (frame.gpu.name ?? model.chip) + gpuCount, memory,
     ]
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
@@ -246,7 +343,11 @@ struct Metric: View {
       .foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
       Trend(series: frame.live[index])
       Divider()
-      Trend(series: frame.archive[index])
+      if index == 2 {
+        Trend(series: frame.memoryHistory)
+      } else {
+        CoreBars(cpu: index == 0, frame: frame)
+      }
     }.padding(14).frame(maxWidth: .infinity).background(
       LinearGradient(
         colors: [tint.opacity(0.085), .clear], startPoint: .topLeading, endPoint: .center),

@@ -2,28 +2,81 @@ import AppKit
 import IOKit
 import Metal
 
-func gpuLoad() -> Double? {
-  var iterator: io_iterator_t = 0
-  guard
-    IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator)
-      == KERN_SUCCESS
-  else { return nil }
-  defer { IOObjectRelease(iterator) }
-  var peak: Double?
-  while true {
-    let service = IOIteratorNext(iterator)
-    if service == 0 { break }
-    defer { IOObjectRelease(service) }
-    if let stats = IORegistryEntryCreateCFProperty(
-      service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
-      as? [String: Any],
-      let value = validLoad((stats["Device Utilization %"] as? NSNumber)?.doubleValue)
-        ?? validLoad((stats["GPU Activity(%)"] as? NSNumber)?.doubleValue)
-    {
-      peak = max(value, peak ?? 0)
+struct CoreReader {
+  private var previous = [CoreTicks]()
+
+  static func percent(_ current: CoreTicks, since old: CoreTicks) -> Double? {
+    // Mach reports unsigned counters. Subtract at the original width to allow wraparound.
+    let busy =
+      UInt64(current.user &- old.user) + UInt64(current.system &- old.system)
+      + UInt64(current.nice &- old.nice)
+    let total = busy + UInt64(current.idle &- old.idle)
+    return total == 0 ? nil : 100 * Double(busy) / Double(total)
+  }
+
+  mutating func read(reset: Bool = false) -> [Double?] {
+    let capacity = ProcessInfo.processInfo.processorCount
+    var ticks = Array(repeating: CoreTicks(), count: capacity)
+    var count = Int(readCoreTicks(&ticks, Int32(capacity)))
+    if count < 0 {
+      ticks = Array(repeating: CoreTicks(), count: -count)
+      count = max(0, Int(readCoreTicks(&ticks, Int32(-count))))
+    }
+    ticks.removeLast(ticks.count - count)
+    defer { previous = ticks }
+    guard !reset, count == previous.count else { return Array(repeating: nil, count: count) }
+    return zip(ticks, previous).map { Self.percent($0, since: $1) }
+  }
+}
+
+struct GPUReading {
+  let load: Double?
+  let count: Int?
+  let cores: [Double?]
+  let stages: [Double?]
+  let name: String?
+
+  init(stats: [String: Any] = [:], count: Int? = nil, name: String? = nil) {
+    func level(_ key: String) -> Double? { validLoad((stats[key] as? NSNumber)?.doubleValue) }
+    self.name = name
+    self.count = count.flatMap { $0 > 0 ? $0 : nil }
+    load = level("Device Utilization %") ?? level("GPU Activity(%)")
+    stages = [load, level("Renderer Utilization %"), level("Tiler Utilization %")]
+    // Only accept a driver-supplied vector with an explicit percent unit and matching width.
+    // Renderer and tiler are stages of the same GPU, never independent cores.
+    if let array = stats["Core Utilization %"] as? [NSNumber], array.count == self.count {
+      cores = array.map { validLoad($0.doubleValue) }
+    } else {
+      cores = []
     }
   }
-  return peak
+
+  static func read() -> GPUReading {
+    var iterator: io_iterator_t = 0
+    guard
+      IOServiceGetMatchingServices(
+        kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS
+    else { return GPUReading() }
+    defer { IOObjectRelease(iterator) }
+    var best: GPUReading?
+    while true {
+      let service = IOIteratorNext(iterator)
+      if service == 0 { break }
+      defer { IOObjectRelease(service) }
+      func property(_ key: String) -> Any? {
+        IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?
+          .takeRetainedValue()
+      }
+      let stats = property("PerformanceStatistics") as? [String: Any] ?? [:]
+      let count =
+        (property("gpu-core-count") as? NSNumber)?.intValue
+        ?? ((property("GPUConfigurationVariable") as? [String: Any])?["num_cores"] as? NSNumber)?
+        .intValue
+      let reading = GPUReading(stats: stats, count: count, name: property("model") as? String)
+      if best == nil || (reading.load ?? -1) > (best?.load ?? -1) { best = reading }
+    }
+    return best ?? GPUReading()
+  }
 }
 
 let physical = ProcessInfo.processInfo.physicalMemory
@@ -147,16 +200,24 @@ final class Reader {
 
 struct Frame {
   let sample: Sample
-  let live, archive: [Series]
+  let live: [Series]
+  let memoryHistory: Series
+  let cpuCores: [Double?]
+  let gpu: GPUReading
   let tasks: [TaskRow]
   let warning: String
-  init(_ points: [Sample], tasks: [TaskRow] = [], failed: Bool = false) {
+  init(
+    _ points: [Sample], tasks: [TaskRow] = [], failed: Bool = false, cpuCores: [Double?] = [],
+    gpu: GPUReading = GPUReading()
+  ) {
     let last = points.last ?? Sample(date: Date(), values: [])
     sample = last
     let short = Array(
       points.suffix(40).filter { last.date.timeIntervalSince($0.date) <= 60 && $0.legacy != true })
     live = (0..<3).map { Series(short, index: $0, now: last.date, duration: 60) }
-    archive = (0..<3).map { Series(points, index: $0, now: last.date, duration: 36000) }
+    memoryHistory = Series(points, index: 2, now: last.date, duration: 36000)
+    self.cpuCores = cpuCores
+    self.gpu = gpu
     self.tasks = tasks
     warning = failed ? tr("历史读写异常", "History error") : ""
   }
@@ -168,6 +229,7 @@ final class Monitor: ObservableObject {
   let chip = MTLCreateSystemDefaultDevice()?.name ?? "Mac"
   let queue = DispatchQueue(label: "monitor", qos: .utility)
   let reader = Reader()
+  private var coreReader = CoreReader()
   let history: History
   @Published private(set) var seconds = Preferences.interval(
     UserDefaults.standard.integer(forKey: Preferences.intervalKey))
@@ -216,16 +278,21 @@ final class Monitor: ObservableObject {
       lastDate = date
       let reset = elapsed <= 0 || elapsed > limit
       let cpu = cpuLoad()
+      let cores = coreReader.read(reset: reset)
+      let gpu = GPUReading.read()
       let ram = usedMemory()
       let point = Sample(
         date: date,
         values: [
-          reset ? nil : cpu, gpuLoad(),
+          reset ? nil : cpu, gpu.load,
           ram > physical ? nil : 100 * Double(ram) / Double(physical),
         ], cadence: cadence)
       history.append(point)
       let list = includeTasks ? reader.tasks(reset: reset, limit: limit) : []
-      let snapshot = includeTasks ? Frame(history.points, tasks: list, failed: history.failed) : nil
+      let snapshot =
+        includeTasks
+        ? Frame(history.points, tasks: list, failed: history.failed, cpuCores: cores, gpu: gpu)
+        : nil
       DispatchQueue.main.async { [self] in
         onSample?(point)
         if let snapshot { frame = snapshot }

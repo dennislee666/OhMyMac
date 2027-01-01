@@ -82,3 +82,30 @@ uint64_t usedMemory(void) {
     return UINT64_MAX;
   return (pages - v.purgeable_count) * vm_kernel_page_size;
 }
+
+int readCoreTicks(CoreTicks *out, int capacity) {
+  processor_info_array_t info = NULL;
+  natural_t count = 0;
+  mach_msg_type_number_t length = 0;
+  mach_port_t host = mach_host_self();
+  kern_return_t result = host_processor_info(host, PROCESSOR_CPU_LOAD_INFO,
+                                             &count, &info, &length);
+  mach_port_deallocate(mach_task_self(), host);
+  if (result != KERN_SUCCESS || !info)
+    return 0;
+  int written = count > (natural_t)capacity ? -(int)count : 0;
+  if (count <= (natural_t)capacity &&
+      count <= length / PROCESSOR_CPU_LOAD_INFO_COUNT) {
+    processor_cpu_load_info_t cores = (processor_cpu_load_info_t)info;
+    for (natural_t i = 0; i < count; i++) {
+      out[i] = (CoreTicks){cores[i].cpu_ticks[CPU_STATE_USER],
+                           cores[i].cpu_ticks[CPU_STATE_SYSTEM],
+                           cores[i].cpu_ticks[CPU_STATE_IDLE],
+                           cores[i].cpu_ticks[CPU_STATE_NICE]};
+    }
+    written = (int)count;
+  }
+  vm_deallocate(mach_task_self(), (vm_address_t)info,
+                length * sizeof(integer_t));
+  return written;
+}

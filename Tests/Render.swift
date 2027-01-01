@@ -5,7 +5,7 @@ import SwiftUI
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let mode = CommandLine.arguments.last ?? "live"
-    let fixture = mode == "fixture" || mode == "missing"
+    let fixture = mode.hasPrefix("fixture") || mode == "missing"
     let model = Monitor(persist: false, run: !fixture)
     if fixture {
       let date = Date()
@@ -21,7 +21,14 @@ import SwiftUI
         points.append(
           Sample(date: date.addingTimeInterval((t - 18000) * 2), values: [cpu, gpuValue, memory]))
       }
-      model.frame = Frame(points)
+      let requested = UserDefaults.standard.integer(forKey: "testCores")
+      let width = (1...512).contains(requested) ? requested : ProcessInfo.processInfo.processorCount
+      let bars = (0..<width).map { Double(($0 * 17) % 101) }
+      let gpu =
+        mode == "missing"
+        ? GPUReading()
+        : GPUReading(stats: ["Core Utilization %": bars.map { NSNumber(value: $0) }], count: width, name: "Test GPU")
+      model.frame = Frame(points, cpuCores: bars, gpu: gpu)
     }
     let cleanup = mode.hasPrefix("cleanup")
     let cleaner = Cleaner()

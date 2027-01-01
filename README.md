@@ -1,8 +1,8 @@
-# OhMyMac 1.4.1
+# OhMyMac 1.5
 
 原生 macOS 菜单栏应用，支持 macOS 13 Ventura 及以上的 Apple 芯片与 Intel Mac。SwiftUI、AppKit 和一个用于读取 Mach、libproc 统计的 C 接口，无第三方依赖。
 
-OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. Track CPU, GPU and memory usage, browse ten hours of local history, inspect processes and review cleanup suggestions. The interface supports English and Chinese.
+OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. View per-core CPU bars, GPU activity and ten hours of memory history, inspect processes and review cleanup suggestions. The interface supports English and Chinese.
 
 ## 快速开始 / Quick start
 
@@ -24,7 +24,7 @@ The build creates a locally signed Universal 2 app. No administrator privileges 
 首次启动显示监控面板。关闭或最小化窗口后仍记录整机趋势。点击菜单栏中左右各缺一口的苹果，即可重新打开面板。右上角的省略号菜单可以彻底退出。菜单栏位置由 macOS 管理。应用不会自行添加登录项。
 
 - **菜单栏** 平时图标跟随系统明暗。鼠标悬停可查看 CPU、GPU 和内存读数。任一可用指标达到阈值时，苹果图标闪红并在提示中列出高负载资源。默认达到 90% 提醒，触发项降至 85% 以下后恢复。设置里可选择 80%、85%、90% 或 95%，恢复线始终低 5 个百分点。点击「预览 4 秒」可检查效果，不改变采样数据。开启 macOS「减少动态效果」时红色常亮。
-- **监控** 默认每 3 秒刷新。数值旁是最近 60 秒，主图是过去 10 小时。把指针移到主图上查看采样时间和占用率。每次采样都保留，约每 30 秒批量写入 `~/Library/Application Support/OhMyMac/history.sqlite3`，正常退出时补写。旧版 history.json 仅作历史输入，保留原文件。首次运行、睡眠或退出期间没有采样的区间留空。仅持久化整机统计。
+- **监控** 默认每 3 秒刷新。三张卡片都显示最近 60 秒的实时走势。下方分别显示 CPU 逻辑核心柱状图、GPU 负载柱状图和过去 10 小时的内存曲线。核心数来自当前设备，核心较多时可横向滚动，把指针移到柱子上查看精确占比。每次采样都保留，约每 30 秒批量写入 `~/Library/Application Support/OhMyMac/history.sqlite3`，正常退出时补写。旧版 history.json 仅作历史输入，保留原文件。首次运行、睡眠或退出期间没有采样的区间留空。仅持久化整机统计。
 - **信息** 后台读取机型、CPU、核心、物理内存、GPU、系统构建与内核、内置物理硬盘以及启动数据卷容量。物理硬盘和 APFS 共享空间的统计范围不同。无可靠整机生产日期时显示无法获取。
 - **程序** 按名称或 PID 搜索。点击 CPU、GPU、内存列标题切换排序，再次点击反转顺序。程序页每行按整机总资源显示 0–100% 占用条，数字位于条内。CPU 为单核口径除以逻辑核心总数，内存为 RSS 除以物理总量，同时显示实际容量。搜索不会改变分母。进程 GPU 占比为零或没有可信读数时只显示浅灰色 `--`。排序使用未舍入的占比，缺测排在最后。监控页的简版排行仍按列最大值缩放。按进程列出，辅助进程单独计算。选择当前用户的进程后可以请求退出或强制退出，两者均需确认。操作前核对 PID、启动时间、用户，排除自身和 PID 1。图形应用通过 NSRunningApplication 请求退出，其他进程使用 SIGTERM 或 SIGKILL。进程可以拒绝普通退出，强制退出可能导致未保存的工作丢失。
 - **设置** 采样间隔 3–10 秒，立即生效并保留。默认跟随系统，中文系统使用中文，其他系统使用英文。也可选择中文或 English，页面底部显示版本号。
@@ -46,9 +46,9 @@ The build creates a locally signed Universal 2 app. No administrator privileges 
 
 ## 指标口径
 
-- 整机 CPU 从 Mach 忙碌与空闲计数差计算。采样层进程 CPU 使用两次累计运行时间之差，单核为 100%，多线程进程可能超过 100%。程序页再除以全机逻辑核心数，例如 10 个逻辑核心中的一个满载显示 10%。
+- 整机 CPU 从 Mach 忙碌与空闲计数差计算。逐核负载由系统实际返回的各逻辑处理器计数计算。Intel 的逻辑处理器数可能多于物理核心数。首次采样、休眠或核心数变化后，需要等到下一次采样。采样层进程 CPU 使用两次累计运行时间之差，单核为 100%，多线程进程可能超过 100%。程序页再除以全机逻辑核心数，例如 10 个逻辑核心中的一个满载显示 10%。
 - 内存为内部页、固定页和压缩器占用页之和扣除可清除页的估算。进程采用常驻集 RSS，可能包含共享页，不能直接相加对比整机。
-- GPU 读取 IOAccelerator 的 Device Utilization % 或 GPU Activity(%)，多设备取可读的最大值，设备文字来自默认 Metal 设备。驱动不公开数据时显示缺失。监控页简版排行尝试用 TASK_POWER_INFO_V2 的累计 GPU 时间差估算单进程占用率，缺少权限、无有效计数或首个采样时显示横线。M4 实测整机可读，进程计数全部为零，无法提供有效的进程 GPU 排名。程序页不将累计 GPU 时间换算为设备容量占比。完全磁盘访问权限无法保证开放 GPU 数据。
+- GPU 读取 IOAccelerator 的 Device Utilization % 或 GPU Activity(%)，多设备取可读的最大值，显示该设备的驱动名称，名称缺失时回退为默认 Metal 设备。GPU 核心数由驱动报告。只有驱动提供与核数匹配的逐核百分比数组时才使用逐核柱。当前 M4 只能读取设备、渲染和分块利用率，这三项可能重叠，不能相加，也不代表三个核心。驱动不公开的数据留空。监控页简版排行尝试用 TASK_POWER_INFO_V2 的累计 GPU 时间差估算单进程占用率，缺少权限、无有效计数或首个采样时显示横线。M4 实测整机可读，进程计数全部为零，无法提供有效的进程 GPU 排名。程序页不将累计 GPU 时间换算为设备容量占比。完全磁盘访问权限无法保证开放 GPU 数据。
 
 ## 构建和验证
 

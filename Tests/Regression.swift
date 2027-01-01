@@ -3,6 +3,30 @@ import SQLite3
 
 func regression(_ temp: URL) throws {
   let now = Date()
+  let before = CoreTicks(user: 1, system: 4, idle: 5, nice: 0)
+  precondition(
+    CoreReader.percent(CoreTicks(user: 5, system: 5, idle: 20, nice: 0), since: before) == 25)
+  precondition(CoreReader.percent(before, since: before) == nil)
+  precondition(
+    CoreReader.percent(CoreTicks(user: 1, system: 4, idle: 15, nice: 0), since: before) == 0)
+  precondition(
+    CoreReader.percent(
+      CoreTicks(user: 0, system: 0, idle: 1, nice: 0),
+      since: CoreTicks(user: .max, system: 0, idle: 0, nice: 0)) == 50)
+  for width in [1, 4, 8, 12, 16, 24, 32, 48, 64, 128] {
+    let values = (0..<width).map { NSNumber(value: $0 % 101) }
+    let device = GPUReading(stats: ["Core Utilization %": values], count: width)
+    precondition(device.cores.count == width && device.cores.first! == 0)
+    let dynamic = Frame([], cpuCores: values.map { $0.doubleValue }, gpu: device)
+    precondition(dynamic.cpuCores.count == width && dynamic.gpu.count == width)
+    precondition(GPUReading(stats: ["Core Utilization %": values], count: width + 1).cores.isEmpty)
+  }
+  let stages = GPUReading(
+    stats: ["Device Utilization %": 8, "Renderer Utilization %": 0, "Tiler Utilization %": 22],
+    count: 12)
+  precondition(stages.cores.isEmpty && stages.stages == [8, 0, 22])
+  precondition(GPUReading().count == nil && GPUReading().cores.isEmpty)
+  print("PASS dynamic hardware counts, counter wrap, GPU stage fallback and missing data")
   precondition(Preferences.threshold(0) == 90 && Preferences.threshold(95) == 95)
   precondition(Preferences.threshold(98) == 90)
   var alert = LoadWarning()
@@ -109,17 +133,18 @@ func regression(_ temp: URL) throws {
   bad.flush()
   precondition(bad.failed && bad.points.count == 1)
   let full = (0...18000).map { i in
-    sample(Double(i - 18000) * 2, i == 5321 ? 100 : Double(i % 21), 0)
+    let value = i == 5321 ? 100 : Double(i % 21)
+    return Sample(date: now.addingTimeInterval(Double(i - 18000) * 2), values: [value, 0, value])
   }
   let start = ProcessInfo.processInfo.systemUptime
   let f = Frame(full)
   let ms = (ProcessInfo.processInfo.systemUptime - start) * 1000
-  precondition(f.archive[0].segments.count == 1 && f.archive[0].segments[0].count <= 724)
-  precondition(f.archive[0].segments[0].contains(where: { $0.value == 100 }))
+  precondition(f.memoryHistory.segments.count == 1 && f.memoryHistory.segments[0].count <= 724)
+  precondition(f.memoryHistory.segments[0].contains(where: { $0.value == 100 }))
   precondition(f.live[0].samples.count == 31 && f.live[1].peak == 0)
   print(
     "PASS time, gaps, hover, persistence, rollback, missing vs zero, 18001 samples ->",
-    f.archive[0].segments[0].count, "vertices; frame ms", ms)
+    f.memoryHistory.segments[0].count, "vertices; frame ms", ms)
   func row(_ pid: Int32, _ cpu: Double?) -> TaskRow {
     TaskRow(pid: pid, born: 1, name: "test", ram: UInt64(pid), cpu: cpu, gpu: cpu, allowed: false)
   }
