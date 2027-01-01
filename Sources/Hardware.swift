@@ -30,16 +30,9 @@ struct Hardware {
     return Int(v)
   }
   static func properties(_ path: String, _ args: [String]) -> [String: Any] {
-    let process = Process()
-    let pipe = Pipe()
-    process.executableURL = URL(fileURLWithPath: path)
-    process.arguments = args
-    process.standardOutput = pipe
-    process.standardError = FileHandle.nullDevice
-    do { try process.run() } catch { return [:] }
-    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else { return [:] }
+    let timeout: Double = path == "/usr/sbin/system_profiler" ? 10 : 5
+    guard let result = LocalCommand.run(path, args, timeout: timeout), result.status == 0 else { return [:] }
+    let data = result.data
     if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { return json }
     return (try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
       ?? [:]

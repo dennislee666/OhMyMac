@@ -29,16 +29,19 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     model.previewAlert = { [weak menu] in menu?.preview() }
     if !model.frame.live[0].samples.isEmpty { menu.receive(model.frame.sample) }
     window.title = "OhMyMac"
-    window.appearance = NSAppearance(named: .darkAqua)
+    applyTheme(ThemeMode.current())
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
-    window.backgroundColor = NSColor(panelColor)
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.contentView = NSHostingView(rootView: Dashboard(model: model))
+    window.contentView = NSHostingView(rootView: Dashboard(model: model, onThemeChange: { [weak self] mode in self?.applyTheme(mode) }))
     window.setContentSize(NSSize(width: 1080, height: 790))
     window.center()
     show()
+  }
+  private func applyTheme(_ mode: ThemeMode) {
+    window.appearance = mode.appearance
+    window.backgroundColor = ThemeColors.panelNS
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
   {

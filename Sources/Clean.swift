@@ -150,6 +150,40 @@ struct Identity: Equatable {
     nanos = s.st_ctimespec.tv_nsec
   }
 }
+// Scans and actions stay on the root's local mount. Reject a mounted subtree
+// before enumerating it and recheck immediately before a user-authorized removal.
+struct LocalCleanupScope {
+  let root: URL
+  let device: dev_t
+  private let mounts: [String]
+  init?(root: URL, fixtureMounts: [String]? = nil) {
+    guard let snapshot = LocalMounts.snapshot() else { return nil }
+    let path = LocalMounts.alias(root.path)
+    let covering = snapshot.filter {
+      let mount = LocalMounts.alias(LocalMounts.name($0))
+      return mount == "/" || path == mount || path.hasPrefix(mount + "/")
+    }.max { LocalMounts.alias(LocalMounts.name($0)).count < LocalMounts.alias(LocalMounts.name($1)).count }
+    guard let covering, covering.f_flags & UInt32(MNT_LOCAL) != 0,
+      let identity = Identity(root), root.resolvingSymlinksInPath().path == root.path
+      else { return nil }
+    self.root = root
+    device = identity.dev
+    mounts = (fixtureMounts ?? snapshot.map(LocalMounts.name)).map(LocalMounts.alias)
+      .filter { $0.hasPrefix(path == "/" ? "/" : path + "/") && $0 != path }
+  }
+  func contains(_ url: URL) -> Bool {
+    let base = LocalMounts.alias(root.path), path = LocalMounts.alias(url.path)
+    guard path == base || path.hasPrefix(base == "/" ? "/" : base + "/"),
+      !mounts.contains(where: { path == $0 || path.hasPrefix($0 + "/") }),
+      Identity(url)?.dev == device,
+      url.resolvingSymlinksInPath().path == url.path else { return false }
+    return true
+  }
+  func containsTree(_ url: URL) -> Bool {
+    let path = LocalMounts.alias(url.path)
+    return contains(url) && !mounts.contains { $0.hasPrefix(path + "/") }
+  }
+}
 struct Candidate: Identifiable {
   let url: URL
   let root: URL
@@ -214,6 +248,7 @@ struct Candidate: Identifiable {
   func unchanged() -> Bool {
     let path = url.standardizedFileURL.path
     guard path.hasPrefix(root.standardizedFileURL.path + "/"),
+      let scope = LocalCleanupScope(root: root), scope.containsTree(url),
       url.resolvingSymlinksInPath().path == path, Identity(url) == identity
     else { return false }
     if kind == .trash {
@@ -276,20 +311,21 @@ final class FinderScan {
   let now = Date()
   // Chromium simple cache files have hashed names. Unknown content invalidates the whole entry.
   func cacheSize(_ dir: URL) -> UInt64? {
-    guard dir.resolvingSymlinksInPath().path == dir.path, Identity(dir) != nil,
+    guard let scope = LocalCleanupScope(root: dir), scope.containsTree(dir),
+      dir.resolvingSymlinksInPath().path == dir.path, Identity(dir) != nil,
       let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys))
     else { return nil }
     var total: UInt64 = 0
     var index = false
     for file in files {
-      guard !cancelled(), let v = try? file.resourceValues(forKeys: keys), v.isSymbolicLink == false
+      guard !cancelled(), scope.contains(file), let v = try? file.resourceValues(forKeys: keys), v.isSymbolicLink == false
       else { return nil }
       if file.lastPathComponent == "index-dir" && v.isDirectory == true {
         guard
           let children = try? fm.contentsOfDirectory(
             at: file, includingPropertiesForKeys: Array(keys)),
           children.allSatisfy({ child in
-            guard child.lastPathComponent == "the-real-index",
+            guard scope.contains(child), child.lastPathComponent == "the-real-index",
               let props = try? child.resourceValues(forKeys: keys)
             else { return false }
             return props.isRegularFile == true && props.isSymbolicLink == false
@@ -309,14 +345,14 @@ final class FinderScan {
     }
     return index && total >= 100 << 20 ? total : nil
   }
-  func scanWebCaches(_ root: URL) {
+  func scanWebCaches(_ root: URL, scope: LocalCleanupScope) {
     for browser in WebCache.browsers where !browserRunning(browser) {
       let vendor = root.appending(path: browser.vendor)
-      guard vendor.resolvingSymlinksInPath().path == vendor.path else { continue }
+      guard scope.contains(vendor) else { continue }
       for profile in children(vendor) {
         if cancelled() { return }
         let url = profile.appending(path: "Cache/Cache_Data")
-        guard WebCache.match(url, root: root) != nil, let identity = Identity(url),
+        guard scope.containsTree(url), WebCache.match(url, root: root) != nil, let identity = Identity(url),
           let bytes = cacheSize(url), !browserRunning(browser)
         else { continue }
         items.append(
@@ -326,8 +362,8 @@ final class FinderScan {
       }
     }
   }
-  func add(_ url: URL, root: URL, kind: Kind, note: String = "", minimum: Int = 0) {
-    guard !cancelled(), let info = try? url.resourceValues(forKeys: keys),
+  func add(_ url: URL, root: URL, kind: Kind, note: String = "", minimum: Int = 0, scope: LocalCleanupScope? = nil) {
+    guard let scope = scope ?? LocalCleanupScope(root: root), scope.containsTree(url), !cancelled(), let info = try? url.resourceValues(forKeys: keys),
       info.isSymbolicLink != true, let identity = Identity(url),
       url.resolvingSymlinksInPath().path == url.path
     else { return }
@@ -337,6 +373,7 @@ final class FinderScan {
       bytes = 0
       for case let child as URL in iterator {
         if cancelled() { return }
+        guard scope.contains(child) else { iterator.skipDescendants(); continue }
         if let v = try? child.resourceValues(forKeys: keys), v.isRegularFile == true,
           v.isSymbolicLink != true
         {
@@ -350,21 +387,23 @@ final class FinderScan {
       Candidate(url: url, root: root, kind: kind, bytes: bytes, detail: note, identity: identity))
   }
   func scan(_ root: URL, _ kind: Kind) {
-    guard !cancelled(), root.resolvingSymlinksInPath().path == root.path else { return }
+    guard !cancelled() else { return }
+    guard let scope = LocalCleanupScope(root: root) else { skipped.insert(root.path); return }
     if kind == .cache {
-      scanWebCaches(root)
+      scanWebCaches(root, scope: scope)
       return
     }
     if kind == .trash {
       for child in children(root) where child.lastPathComponent != ".DS_Store" {
         if cancelled() { return }
-        add(child, root: root, kind: kind)
+        add(child, root: root, kind: kind, scope: scope)
       }
       return
     }
     guard let iterator = tree(root, packages: false) else { return }
     for case let url as URL in iterator {
       if cancelled() { return }
+      guard scope.contains(url) else { iterator.skipDescendants(); continue }
       let ext = url.pathExtension.lowercased()
       if url.lastPathComponent.hasPrefix(".")
         || ["download", "crdownload", "part", "partial", "tmp", "opdownload", "aria2"].contains(ext)
@@ -378,7 +417,7 @@ final class FinderScan {
         iterator.skipDescendants()
         guard let date = usage(url), inactiveApp(date, now: now), !appRunning(url) else { continue }
         let months = Calendar.current.dateComponents([.month], from: date, to: now).month ?? 6
-        add(url, root: root, kind: kind, note: String(months))
+        add(url, root: root, kind: kind, note: String(months), scope: scope)
       case .attachments:
         if root.lastPathComponent == "Mail" && !url.pathComponents.contains("Attachments") {
           continue
@@ -389,14 +428,14 @@ final class FinderScan {
           now.timeIntervalSince(date) > 90 * 86400,
           usage(url).map({ now.timeIntervalSince($0) > 90 * 86400 }) ?? true
         else { continue }
-        add(url, root: root, kind: kind, minimum: 10 << 20)
+        add(url, root: root, kind: kind, minimum: 10 << 20, scope: scope)
       case .downloads, .largeFiles:
         guard !fm.fileExists(atPath: url.path + ".aria2"),
           let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
           info.isRegularFile == true, (info.fileSize ?? 0) >= 100 << 20,
           let age = fileAge(url, downloads: kind == .downloads, now: now, use: usage(url), added: added(url))
         else { continue }
-        add(url, root: root, kind: kind, note: age.storage, minimum: 100 << 20)
+        add(url, root: root, kind: kind, note: age.storage, minimum: 100 << 20, scope: scope)
       default: break
       }
     }
@@ -430,6 +469,7 @@ enum QuickCacheRemoval {
     }
     let path = item.url.standardizedFileURL.path
     guard item.kind == .cache, item.root.standardizedFileURL == approvedRoot.standardizedFileURL,
+      let scope = LocalCleanupScope(root: approvedRoot), scope.containsTree(item.url),
       approvedRoot.resolvingSymlinksInPath().path == approvedRoot.path,
       let browser = WebCache.match(item.url, root: approvedRoot),
       path == item.url.resolvingSymlinksInPath().path,

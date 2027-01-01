@@ -19,6 +19,8 @@ private struct Facts: View {
   }
 }
 struct Information: View {
+  @ObservedObject var model: Monitor
+  @State private var showHealth = false
   @State private var info: Hardware?
   @State private var busy = false
   func refresh() {
@@ -34,6 +36,12 @@ struct Information: View {
   }
   var body: some View {
     ScrollView {
+      HStack {
+        Label(tr("设备健康", "Device health"), systemImage: "heart.text.square").font(.headline).foregroundColor(mint)
+        Text(tr("查看电池、温度、睡眠与活动参考", "Check battery, thermal state, sleep and activity")).font(.caption).foregroundColor(muted)
+        Spacer()
+        Button(tr("查看健康状态", "Check health")) { showHealth = true }.buttonStyle(.borderedProminent).tint(mint)
+      }.padding(13).card()
       if let h = info {
         VStack(spacing: 16) {
           HStack(spacing: 20) {
@@ -84,7 +92,7 @@ struct Information: View {
                 Text(tr("已用 ", "Used ") + percent(ratio * 100)).code(14).foregroundColor(colors[2])
               }
               GeometryReader { geo in
-                Capsule().fill(.white.opacity(0.1)).overlay(alignment: .leading) {
+                Capsule().fill(ThemeColors.overlay.opacity(0.1)).overlay(alignment: .leading) {
                   Capsule().fill(
                     LinearGradient(
                       colors: [colors[1], colors[2]], startPoint: .leading, endPoint: .trailing)
@@ -114,5 +122,11 @@ struct Information: View {
         ProgressView(tr("正在读取本机配置…", "Reading hardware…")).padding(.top, 140)
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity).onAppear { if info == nil { refresh() } }
+      .sheet(isPresented: $showHealth) {
+        VStack(spacing: 0) {
+          DeviceHealthView(model: model)
+          Button(tr("关闭", "Close")) { showHealth = false }.keyboardShortcut(.cancelAction).padding(10)
+        }.frame(width: 850, height: 590).background(panelColor)
+      }
   }
 }

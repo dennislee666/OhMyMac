@@ -127,13 +127,19 @@ final class History {
   init(_ file: URL, now: Date = Date(), readOnly: Bool = false) {
     self.readOnly = readOnly
     url = file.deletingPathExtension().appendingPathExtension("sqlite3")
-    if let data = try? Data(contentsOf: file) {
-      if let old = try? JSONDecoder().decode([Sample].self, from: data) {
-        points = old.filter {
+    if FileManager.default.fileExists(atPath: file.path) {
+      // Legacy imports are bounded to avoid excessive allocations or following a
+      // user-replaced symlink. 10 h at the old 2 s cadence is well below 16 MiB.
+      if file.resolvingSymlinksInPath().path == file.standardizedFileURL.path,
+        let meta = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+        meta.isRegularFile == true, let bytes = meta.fileSize, bytes >= 0, bytes <= 16 * 1024 * 1024,
+        let data = try? Data(contentsOf: file), data.count <= 16 * 1024 * 1024,
+        let old = try? JSONDecoder().decode([Sample].self, from: data) {
+        points = Array(old.filter {
           $0.values.count == 3 && (0...36000).contains(now.timeIntervalSince($0.date))
         }
         .map { Sample(date: $0.date, values: $0.values, legacy: true) }
-        .sorted { $0.date < $1.date }
+        .sorted { $0.date < $1.date }.suffix(20_000))
       } else {
         failed = true
       }
@@ -145,8 +151,8 @@ final class History {
         sqlite3_table_column_metadata(db, nil, "samples", "cadence", nil, nil, nil, nil, nil)
         == SQLITE_OK
       let query = try prepare(
-        "SELECT t,c,g,m," + (hasCadence ? "cadence" : "2")
-          + " FROM samples WHERE t BETWEEN ? AND ? ORDER BY t")
+        "SELECT t,c,g,m,cadence FROM (SELECT t,c,g,m," + (hasCadence ? "cadence" : "2 AS cadence")
+          + " FROM samples WHERE t BETWEEN ? AND ? ORDER BY t DESC LIMIT 20000) ORDER BY t")
       defer { sqlite3_finalize(query) }
       sqlite3_bind_double(query, 1, now.timeIntervalSinceReferenceDate - 36000)
       sqlite3_bind_double(query, 2, now.timeIntervalSinceReferenceDate)
@@ -172,11 +178,12 @@ final class History {
   }
   deinit { sqlite3_close(db) }
   private func open(_ readOnly: Bool) throws {
+    guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path else { throw Failure.storage }
     if !readOnly {
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     }
-    let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE
+    let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOFOLLOW
     guard sqlite3_open_v2(url.path, &db, flags, nil) == SQLITE_OK else {
       sqlite3_close(db)
       db = nil

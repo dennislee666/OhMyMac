@@ -72,16 +72,38 @@ import SwiftUI
     let tab =
       cleanup
       ? 2
-      : mode.hasPrefix("network") ? 6 : mode.hasPrefix("fixtureOptimize") ? 5 : mode.hasPrefix("settings")
+      : mode.hasPrefix("startup") ? 7 : mode.hasPrefix("network") ? 6 : mode.hasPrefix("fixtureOptimize") ? 5 : mode.hasPrefix("settings")
         ? 4 : mode.hasPrefix("tasks") ? 1 : mode.hasPrefix("info") ? 3 : 0
+    let attribution = StorageAttributionModel(fixture: true)
+    if mode.hasPrefix("fixtureAttribution") {
+      let categories: [StorageAttributionCategoryTotal] = StorageAttributionCategory.allCases.enumerated().map { i, category in
+        let bytes = UInt64(62 - i * 6) * 1_000_000_000
+        let path = "/Users/demo/" + category.rawValue
+        let node = StorageAttributionDirectory(path: path, bytes: bytes, children: [StorageAttributionDirectory(path: path + "/Example", bytes: bytes / 2)])
+        return StorageAttributionCategoryTotal(category: category, bytes: bytes, largestDirectories: [node])
+      }
+      attribution.preview(StorageAttributionResult(categories: categories, allocatedBytes: categories.reduce(0) { $0 + $1.bytes }, entries: 124520, unreadableEntries: 12, skippedMounts: 3, skippedSymlinks: 27, skippedSpecial: 4, permissionDeniedEntries: 10, cancelled: false, rootReadable: true), volume: VolumeUsage(capacity: 500_000_000_000, available: 130_000_000_000, format: "APFS"))
+    }
     let view = NSHostingView(
       rootView: Group {
-        if mode.hasPrefix("fixtureDiskDetail") {
-          DiskOverview(disk: model.frame.disk).padding(18).background(panelColor).foregroundColor(.white)
+        if mode.hasPrefix("fixtureDiagnosis") {
+          DiagnosisView(model: model, fixture: DiagnosisInputs(pressure: .warning, startup: VolumeUsage(capacity: 245_000_000_000, available: 8_000_000_000, format: "APFS"), measuredAt: model.frame.sample.date))
+            .frame(width: 850, height: 575).background(panelColor).foregroundColor(ThemeColors.label)
+        } else if mode.hasPrefix("fixtureHealth") || mode.hasPrefix("health") {
+          DeviceHealthView(model: model, fixture: mode.hasPrefix("fixtureHealth")).frame(width: 850, height: 575)
+        } else if mode.hasPrefix("diagnosis") {
+          DiagnosisView(model: model).frame(width: 850, height: 575)
+        } else if mode.hasPrefix("fixtureStartup") {
+          StartupView(fixture: true).frame(width: 920, height: 660).background(panelColor).foregroundColor(ThemeColors.label)
+        } else if mode.hasPrefix("fixtureAttribution") {
+          StorageAttributionView(model: attribution, scanAllowed: false).frame(width: 850, height: 575)
+        } else if mode.hasPrefix("fixtureDiskDetail") {
+          DiskOverview(disk: model.frame.disk).padding(18).background(panelColor).foregroundColor(ThemeColors.label)
         } else {
           Dashboard(model: model, initialTab: tab, cleaner: cleaner)
         }
       }
+      .preferredColorScheme(ThemeMode.current().colorScheme)
       .overlay(alignment: .bottom) {
         if cleanup && !fixture {
           Text(tr("示例数据 · 清理界面验证", "Sample data · Cleanup preview")).foregroundColor(.orange).font(
@@ -92,7 +114,7 @@ import SwiftUI
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1080, height: 790), styleMask: [.titled, .resizable],
       backing: .buffered, defer: false)
-    window.appearance = NSAppearance(named: .darkAqua)
+    window.appearance = ThemeMode.current().appearance
     window.title = fixture ? "OhMyMac 测试数据" : "OhMyMac"
     window.contentView = view
     window.setContentSize(
@@ -102,7 +124,7 @@ import SwiftUI
     window.center()
     window.orderFront(nil)
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + (mode == "live" || mode.hasPrefix("network") ? 10 : mode.hasPrefix("info") ? 6 : 4)
+      deadline: .now() + (mode == "live" || mode.hasPrefix("network") || mode.hasPrefix("startup") ? 10 : mode.hasPrefix("info") ? 6 : 4)
     ) {
       view.layoutSubtreeIfNeeded()
       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!

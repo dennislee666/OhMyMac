@@ -1,15 +1,16 @@
 import SwiftUI
+import Combine
 
-let mint = Color(red: 0.28, green: 0.95, blue: 0.76)
-let colors = [mint, Color(red: 0.42, green: 0.72, blue: 1), Color(red: 0.76, green: 0.58, blue: 1)]
+let mint = ThemeColors.mint
+let colors = [mint, ThemeColors.blue, ThemeColors.purple]
 var titles: [String] { ["CPU", "GPU", tr("内存", "Memory")] }
 let symbols = ["cpu", "display", "memorychip"]
-let muted = Color(red: 0.62, green: 0.68, blue: 0.74)
-let panelColor = Color(red: 0.043, green: 0.055, blue: 0.073)
+let muted = ThemeColors.muted
+let panelColor = ThemeColors.panel
 extension View {
   func card() -> some View {
-    background(Color.white.opacity(0.038), in: RoundedRectangle(cornerRadius: 16))
-      .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.085)))
+    background(ThemeColors.card, in: RoundedRectangle(cornerRadius: 16))
+      .overlay(RoundedRectangle(cornerRadius: 16).stroke(ThemeColors.cardBorder))
   }
   func code(_ size: CGFloat = 12) -> some View {
     font(.system(size: size, weight: .medium, design: .monospaced))
@@ -26,6 +27,7 @@ struct ProcessList: View {
   @State private var pending: TaskRow?
   @State private var force = false
   @State private var notice = ""
+  @State private var showDiagnosis = false
   private let capacity = MachineCapacity.current
   var rows: [TaskRow] {
     model.tasks.filter {
@@ -35,17 +37,19 @@ struct ProcessList: View {
       $0.precedes($1, key: key, descending: descending, capacity: compact ? nil : capacity)
     }
   }
+  func canRequestQuit(_ row: TaskRow) -> Bool {
+    guard let app = NSRunningApplication(processIdentifier: row.pid), !app.isTerminated else { return false }
+    return ManualQuitPolicy.eligible(owned: row.allowed, regular: app.activationPolicy == .regular,
+      bundle: app.bundleIdentifier, path: app.bundleURL?.standardizedFileURL.path)
+  }
   func stop(_ row: TaskRow) {
-    guard row.allowed, sameProcess(row.pid, row.born) != 0 else {
-      notice = tr("进程已变化或无权操作", "Process changed or access denied")
+    guard canRequestQuit(row), sameProcess(row.pid, row.born) != 0,
+      let app = NSRunningApplication(processIdentifier: row.pid), !app.isTerminated,
+      canRequestQuit(row), sameProcess(row.pid, row.born) != 0 else {
+      notice = tr("程序已变化或不是可退出的普通应用", "App changed or is not a normal user app")
       return
     }
-    let ok: Bool
-    if let app = NSRunningApplication(processIdentifier: row.pid) {
-      ok = force ? app.forceTerminate() : app.terminate()
-    } else {
-      ok = kill(row.pid, force ? SIGKILL : SIGTERM) == 0
-    }
+    let ok = force ? app.forceTerminate() : app.terminate()
     notice =
       ok
       ? tr("已发送退出请求 · \(row.name)", "Quit requested · \(row.name)")
@@ -63,6 +67,7 @@ struct ProcessList: View {
         Text("\(model.tasks.count)").code().foregroundColor(muted)
         Spacer()
         if compact {
+          Button(tr("一键诊断", "Diagnose")) { showDiagnosis = true }.buttonStyle(.borderedProminent).tint(colors[1])
           Button(tr("一键优化", "Optimize")) { tab = 5 }.buttonStyle(.borderedProminent).tint(mint)
           Button(tr("全部程序  →", "All processes  →")) { tab = 1 }.buttonStyle(.plain).foregroundColor(
             mint)
@@ -75,7 +80,7 @@ struct ProcessList: View {
       }
       HStack {
         Text(tr("进程名称", "Process")).frame(maxWidth: .infinity, alignment: .leading)
-        Text("PID").frame(width: 74, alignment: .trailing)
+        Text("PID").frame(width: 74, alignment: .trailing).help(tr("系统进程编号", "System process number"))
         ForEach(0..<3) { i in
           Button {
             if key == i {
@@ -143,13 +148,13 @@ struct ProcessList: View {
           Spacer()
           Text(
             tr(
-              "条形按各列最高值缩放  ·  CPU 每核 100%  ·  内存为 RSS",
-              "Bars relative to column peaks · CPU per core · RAM is RSS"))
+              "CPU 按单核计算；进程 GPU 无可靠读数；内存为当前占用",
+              "CPU per core · process GPU unavailable · RAM is resident memory"))
         } else {
           Text(
             tr(
-              "0–100%  ·  CPU 按 \(capacity.threads) 个逻辑核心合计  ·  内存为 RSS / \(size(capacity.bytes))",
-              "0–100%  ·  CPU across \(capacity.threads) cores  ·  RSS / \(size(capacity.bytes))"))
+              "后台与系统进程只读 · CPU 按 \(capacity.threads) 个逻辑核心合计  ·  内存为 RSS / \(size(capacity.bytes))",
+              "Background/system jobs read-only · CPU across \(capacity.threads) cores  ·  RSS / \(size(capacity.bytes))"))
           Spacer()
         }
       }.font(.caption).foregroundColor(muted)
@@ -159,7 +164,7 @@ struct ProcessList: View {
           Text(
             notice.isEmpty
               ? (target.map {
-                $0.name + "  ·  PID \($0.pid)" + ($0.allowed ? "" : tr("  ·  只读", "  ·  Read only"))
+                $0.name + "  ·  PID \($0.pid)" + (canRequestQuit($0) ? "" : tr("  ·  只读", "  ·  Read only"))
               }
                 ?? tr("选择一个进程", "Select a process")) : notice
           ).lineLimit(1)
@@ -172,8 +177,8 @@ struct ProcessList: View {
             Button(tr("强制退出", "Force Quit")) {
               force = true
               pending = target
-            }.foregroundColor(.red)
-          }.disabled(target?.allowed != true)
+            }.foregroundColor(ThemeColors.danger)
+          }.disabled(target.map { !canRequestQuit($0) } ?? true)
         }
       }
     }.padding(15).card()
@@ -192,6 +197,9 @@ struct ProcessList: View {
             "\(row.name) · PID \(row.pid)\n未保存的数据可能丢失。",
             "\(row.name) · PID \(row.pid)\nUnsaved changes may be lost."))
       }
+      .sheet(isPresented: $showDiagnosis) {
+        DiagnosisView(model: model).frame(width: 850, height: 590).background(panelColor)
+      }
   }
 }
 
@@ -205,8 +213,8 @@ private struct CleanupRow: View {
     case .downloads, .largeFiles: return colors[1]
     case .cache: return mint
     case .apps: return colors[2]
-    case .attachments: return .orange
-    case .trash: return .pink
+    case .attachments: return ThemeColors.warning
+    case .trash: return ThemeColors.pink
     }
   }
   var body: some View {
@@ -241,6 +249,8 @@ struct CleanupView: View {
   @State private var confirm = false
   @State private var showDetails = false
   @State private var showDisks = false
+  @State private var showAttribution = false
+  @ObservedObject var attribution: StorageAttributionModel
   var filtered: [Candidate] { cleaner.items.filter { kind == nil || $0.kind == kind } }
   func category(_ k: Kind?) -> some View {
     let group = cleaner.items.filter { k == nil || $0.kind == k }
@@ -268,15 +278,25 @@ struct CleanupView: View {
         HStack {
           Label(tr("本地磁盘容量", "Local disk capacity"), systemImage: "internaldrive").font(.headline).foregroundColor(mint)
           Spacer()
-          Text(tr("独立容量池 · 不含网络及虚拟盘", "Independent pools · excludes network & virtual disks")).font(.caption).foregroundColor(muted)
+          Text(tr("本机磁盘 · 网络盘单列", "Local drives · network shown separately")).font(.caption).foregroundColor(muted)
+          Button(tr("空间分析", "Space analysis")) { showAttribution = true }
+            .buttonStyle(.borderedProminent).tint(mint)
+            .help(tr("查看哪些目录占用了磁盘空间，仅分析不删除。", "See which folders are using disk space; analysis only."))
           Button(tr("各磁盘详情", "All disks")) { showDisks = true }
         }
         DiskWideCapacity(volume: model.frame.disk.usage)
+        if let report = attribution.report, report.rootReadable {
+          Text(tr("最近空间分析：已查明 \(size(report.allocatedBytes))" + (report.cancelled ? "（部分结果）" : ""), "Last analysis: \(size(report.allocatedBytes)) accounted for" + (report.cancelled ? " (partial)" : "")))
+            .font(.caption2).foregroundColor(muted)
+        }
       }.padding(12).card().sheet(isPresented: $showDisks) {
         VStack {
           DiskOverview(disk: model.frame.disk)
           Button(tr("关闭", "Close")) { showDisks = false }.keyboardShortcut(.cancelAction)
         }.padding(15).frame(width: 850, height: 530)
+      }.sheet(isPresented: $showAttribution) {
+        StorageAttributionView(model: attribution, scanAllowed: !cleaner.busy && !model.optimizer.busy,
+          close: { showAttribution = false }).frame(width: 850, height: 575)
       }
       HStack {
         Text(tr("存储清理", "Storage cleanup")).font(.title2.bold())
@@ -359,7 +379,7 @@ struct CleanupView: View {
           hovered?.advice
             ?? tr("将鼠标移到任意一行，查看处理建议和可能的影响。", "Hover over an item for advice and possible effects.")
         )
-        .font(.system(size: 12)).foregroundColor(hovered == nil ? muted : .white)
+        .font(.system(size: 12)).foregroundColor(hovered == nil ? muted : ThemeColors.label)
         .frame(maxWidth: .infinity, alignment: .leading)
       }.frame(height: 32)
       HStack {
@@ -415,9 +435,13 @@ struct CleanupView: View {
 struct Dashboard: View {
   @ObservedObject var model: Monitor
   @StateObject private var cleaner: Cleaner
+  @StateObject private var attribution = StorageAttributionModel()
   @AppStorage(Preferences.languageKey) private var language = "auto"
+  @AppStorage(Preferences.themeKey) private var themeChoice = ThemeMode.dark.rawValue
+  let onThemeChange: (ThemeMode) -> Void
   @State private var tab: Int
-  init(model: Monitor, initialTab: Int = 0, cleaner: Cleaner? = nil) {
+  init(model: Monitor, initialTab: Int = 0, cleaner: Cleaner? = nil, onThemeChange: @escaping (ThemeMode) -> Void = { _ in }) {
+    self.onThemeChange = onThemeChange
     _cleaner = StateObject(wrappedValue: cleaner ?? Cleaner())
     self.model = model
     _tab = State(initialValue: initialTab)
@@ -440,20 +464,21 @@ struct Dashboard: View {
       } else if tab == 1 {
         ProcessList(model: model, compact: false, tab: $tab)
       } else if tab == 2 {
-        CleanupView(cleaner: cleaner, model: model)
+        CleanupView(cleaner: cleaner, model: model, attribution: attribution)
       } else if tab == 3 {
-        Information()
+        Information(model: model)
       } else if tab == 4 {
-        SettingsPage(model: model, language: $language)
+        SettingsPage(model: model, language: $language, theme: $themeChoice)
       } else if tab == 5 {
         OptimizeView(optimizer: model.optimizer, cleanupBusy: cleaner.busy)
+      } else if tab == 6 {
+        NetworkView(monitorVisible: model.visible, visibilityChanges: model.$visible.eraseToAnyPublisher())
       } else {
-        NetworkView()
+        StartupView()
       }
-    }.padding(18).frame(minWidth: 920, minHeight: 660).background(panelColor).foregroundColor(
-      .white
-    )
-    .tint(mint).preferredColorScheme(.dark)
+    }.padding(18).frame(minWidth: 920, minHeight: 660).background(panelColor).foregroundColor(ThemeColors.label)
+    .tint(mint).preferredColorScheme(ThemeMode.resolved(themeChoice).colorScheme)
+    .onChange(of: themeChoice) { value in onThemeChange(ThemeMode.resolved(value)) }
     .environment(\.locale, Locale(identifier: Preferences.chinese(language) ? "zh-Hans" : "en"))
     .id(language)
   }
@@ -480,20 +505,20 @@ struct Dashboard: View {
   }
   var tabs: some View {
     HStack(spacing: 4) {
-      ForEach(0..<7) { i in
+      ForEach(0..<8) { i in
         Button {
           tab = i
         } label: {
           Label(
             [
               tr("监控", "Monitor"), tr("程序", "Processes"), tr("磁盘", "Disk"), tr("信息", "Info"),
-              tr("设置", "Settings"), tr("优化", "Optimize"), tr("网络", "Network"),
+              tr("设置", "Settings"), tr("优化", "Optimize"), tr("网络", "Network"), tr("启动", "Startup"),
             ][i],
             systemImage: [
-              "chart.xyaxis.line", "square.stack.3d.up", "internaldrive", "info.circle", "gearshape", "bolt.circle", "network",
+              "chart.xyaxis.line", "square.stack.3d.up", "internaldrive", "info.circle", "gearshape", "bolt.circle", "network", "power",
             ][i]
           )
-          .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 7).frame(height: 32)
+          .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 6).frame(height: 32)
           .foregroundColor(tab == i ? mint : muted)
           .background(tab == i ? mint.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
         }.buttonStyle(.plain)

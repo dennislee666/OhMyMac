@@ -11,7 +11,7 @@ private struct ResourceCards: View {
         value: percent(before?.sample.values[1]), after: percent(after?.sample.values[1]))
       resource(tr("内存", "Memory"), symbol: "memorychip", tint: colors[2],
         value: before?.memoryBytes.map(size) ?? "—", after: after?.memoryBytes.map(size) ?? "—")
-      resource(tr("交换空间", "Swap"), symbol: "arrow.left.arrow.right", tint: .orange,
+      resource(tr("交换空间", "Swap"), symbol: "arrow.left.arrow.right", tint: ThemeColors.warning,
         value: before?.swap.map { size($0.used) } ?? "—", after: after?.swap.map { size($0.used) } ?? "—")
     }
   }
@@ -65,7 +65,7 @@ struct OptimizeView: View {
             .font(.caption).foregroundColor(muted)
           if !record.waiting.isEmpty || !record.skipped.isEmpty || !record.cacheFailures.isEmpty {
             Text((record.waiting + record.skipped + record.cacheFailures).joined(separator: " · "))
-              .font(.caption).foregroundColor(.orange).lineLimit(2)
+              .font(.caption).foregroundColor(ThemeColors.warning).lineLimit(2)
           }
         }.padding(10).frame(maxWidth: .infinity, alignment: .leading).card()
       }
@@ -102,8 +102,8 @@ struct OptimizeView: View {
                   }
                   Spacer()
                   Text(size(item.memory)).code().foregroundColor(mint)
-                }.help(tr("RSS 为当前驻留内存参考；不保证释放相同容量。",
-                          "RSS is current resident memory, not a guaranteed saving."))
+                }.help(tr("这是该应用当前占用的部分内存，不保证关闭后释放同样多。",
+                          "Current resident memory is a guide, not a guaranteed saving."))
                 Divider()
               }
             }
@@ -154,8 +154,8 @@ struct OptimizeView: View {
             .font(.caption).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
         }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).card()
       }.disabled(locked)
-      Text(tr("macOS 自行管理内存缓存与 Swap；不强制清空、不会重置 CPU/GPU。整机 GPU 高或无读数、子进程或 I/O 活动均阻止推荐。",
-              "macOS manages RAM caches and swap; no forced purge or CPU/GPU reset. GPU activity, missing data, child processes or I/O prevent suggestions."))
+      Text(tr("由 macOS 自动管理内存和交换空间。正在工作的程序、无法确认闲置的程序不推荐关闭；不会强制清空内存或重置处理器。",
+              "macOS manages memory and swap. Active apps or apps without verified idle evidence are not recommended; no forced memory purge or processor reset."))
         .font(.caption).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
       HStack {
         Text(tr("已选 \(selectedNames.count) 个应用、\(chosenCaches.count) 项缓存",

@@ -20,13 +20,13 @@ struct ProcessMeter: View {
       if MachineCapacity.quietGPU(index, row.metric(index)) {
         QuietGPU(value: row.metric(index)).frame(width: 87, alignment: .trailing)
       } else if let value = row.metric(index) {
-        Capsule().fill(.white.opacity(0.08)).frame(width: 55, height: 5)
+        Capsule().fill(ThemeColors.overlay.opacity(0.08)).frame(width: 55, height: 5)
           .overlay(alignment: .leading) {
             Capsule().fill(colors[index].opacity(active ? 1 : 0.74)).frame(
               width: 55 * value / scale)
           }
         Text(index == 2 ? size(row.ram) : percent(value)).code()
-          .foregroundColor(active ? colors[index] : .white)
+          .foregroundColor(active ? colors[index] : ThemeColors.label)
           .lineLimit(1).minimumScaleFactor(0.8).frame(width: 87, alignment: .trailing)
       } else {
         Text("—").foregroundColor(muted).help(tr("没有有效的进程计数", "No valid process counter"))
@@ -41,7 +41,7 @@ private struct Dial: View {
   var body: some View {
     let color = colors[index]
     ZStack {
-      Circle().stroke(.white.opacity(0.085), lineWidth: 6)
+      Circle().stroke(ThemeColors.overlay.opacity(0.085), lineWidth: 6)
       if let value, value > 0 {
         Circle().trim(from: 0, to: value / 100)
           .stroke(
@@ -82,7 +82,7 @@ private struct Plot: View, Equatable {
         grid.addLine(to: CGPoint(x: x, y: h + 6))
       }
       ctx.stroke(
-        grid, with: .color(.white.opacity(0.13)), style: StrokeStyle(lineWidth: 0.65, dash: [2, 3]))
+        grid, with: .color(ThemeColors.overlay.opacity(0.13)), style: StrokeStyle(lineWidth: 0.65, dash: [2, 3]))
       var stroke = Path()
       var area = Path()
       var dots = Path()
@@ -124,7 +124,7 @@ private struct Plot: View, Equatable {
         for r: CGFloat in [5.5, 3, 1.4] {
           ctx.fill(
             Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)),
-            with: .color(r > 4 ? color.opacity(0.24) : r == 3 ? color : .white))
+            with: .color(r > 4 ? color.opacity(0.24) : r == 3 ? color : ThemeColors.pointCenter))
         }
       }
     }
@@ -191,7 +191,7 @@ private struct Trend: View {
                 Rectangle().fill(tint.opacity(0.6)).frame(width: 1).offset(x: x).allowsHitTesting(
                   false)
                 if let value {
-                  Circle().fill(tint).overlay(Circle().stroke(.white, lineWidth: 1))
+                  Circle().fill(tint).overlay(Circle().stroke(ThemeColors.pointCenter, lineWidth: 1))
                     .frame(width: 7, height: 7)
                     .position(x: x, y: 6 + (proxy.size.height - 12) * (1 - value / 100))
                     .allowsHitTesting(false)
@@ -242,7 +242,7 @@ private struct SwapMeter: View {
         }
       }.lineLimit(1).minimumScaleFactor(0.8)
       HStack(spacing: 8) {
-        Capsule().fill(.white.opacity(0.085))
+        Capsule().fill(ThemeColors.overlay.opacity(0.085))
           .overlay(alignment: .leading) {
             if let load = usage?.percentage, load > 0 {
               GeometryReader { geo in
@@ -333,7 +333,7 @@ private struct CoreBars: View {
                       }
                     }.clipShape(shape)
                   }.frame(width: min(perCore ? 28 : 48, width * 0.6))
-                  Text(label(i)).code(10).foregroundColor(focus ? .white : muted)
+                  Text(label(i)).code(10).foregroundColor(focus ? ThemeColors.label : muted)
                 }.frame(width: width, height: proxy.size.height)
                   .contentShape(Rectangle())
                   .onHover { inside in
@@ -374,7 +374,7 @@ struct Metric: View {
       HStack(spacing: 10) {
         Dial(index: index, value: value)
         VStack(alignment: .leading, spacing: 3) {
-          Text(titles[index]).font(.headline).foregroundColor(tint)
+          Text(index == 0 ? tr("处理器 CPU", "Processor (CPU)") : index == 1 ? tr("图形 GPU", "Graphics (GPU)") : titles[index]).font(.headline).foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.7)
           Text(
             value == nil
               ? (index == 1 ? tr("不可用", "Unavailable") : tr("采样中", "Sampling")) : percent(value)
@@ -427,7 +427,7 @@ struct ShareMeter: View {
     let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
     return HStack(spacing: 8) {
       ZStack {
-        shape.fill(value == nil ? Color.white.opacity(0.028) : tint.opacity(0.09))
+        shape.fill(value == nil ? ThemeColors.overlay.opacity(0.028) : tint.opacity(0.09))
         if let value {
           GeometryReader { geo in
             let length = geo.size.width * min(value, 100) / 100
@@ -439,10 +439,10 @@ struct ShareMeter: View {
           }.clipShape(shape)
         }
         shape.strokeBorder(
-          value == nil ? .white.opacity(0.08) : tint.opacity(0.21), lineWidth: 0.75)
+          value == nil ? ThemeColors.overlay.opacity(0.08) : tint.opacity(0.21), lineWidth: 0.75)
         Text(label).font(.system(size: 12, weight: .semibold, design: .monospaced))
-          .foregroundColor(value == nil ? muted : .white)
-          .shadow(color: .black.opacity(0.6), radius: 1)
+          .foregroundColor(value == nil ? muted : ThemeColors.label)
+          .shadow(color: ThemeColors.labelShadow, radius: 1)
       }.frame(width: 136, height: 23)
       if index == 2 {
         Text(size(row.ram)).code().foregroundColor(tint).lineLimit(1).minimumScaleFactor(0.8)

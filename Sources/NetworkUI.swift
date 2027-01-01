@@ -1,7 +1,8 @@
 import SwiftUI
+import Combine
 
 private let netRX = mint
-private let netTX = Color(red: 0.42, green: 0.72, blue: 1)
+private let netTX = ThemeColors.blue
 private func netSpeed(_ value: Double?) -> String {
   value.map { $0 < 0.001 && $0 > 0 ? "<0.001 MB/s" : String(format: "%.3f MB/s", $0) } ?? "— MB/s"
 }
@@ -25,7 +26,7 @@ private struct NetworkTrend: View {
             for fraction in [0.0, 0.5, 1.0] {
               path.move(to: CGPoint(x: 0, y: h * fraction)); path.addLine(to: CGPoint(x: w, y: h * fraction))
             }
-          }.stroke(.white.opacity(0.10), lineWidth: 1)
+          }.stroke(ThemeColors.overlay.opacity(0.10), lineWidth: 1)
           ForEach([true, false], id: \.self) { rx in
             Path { path in
               var last: TimeInterval?
@@ -52,8 +53,8 @@ private struct NetworkRateLabels: View {
   let rate: NetworkRate?
   var body: some View {
     HStack(spacing: 12) {
-      Label(netSpeed(rate?.rx), systemImage: "arrow.down").code(12).foregroundColor(netRX)
-      Label(netSpeed(rate?.tx), systemImage: "arrow.up").code(12).foregroundColor(netTX)
+      Label(tr("接收 ", "In ") + netSpeed(rate?.rx), systemImage: "arrow.down").code(12).foregroundColor(netRX)
+      Label(tr("发送 ", "Out ") + netSpeed(rate?.tx), systemImage: "arrow.up").code(12).foregroundColor(netTX)
     }.lineLimit(1).minimumScaleFactor(0.8)
   }
 }
@@ -115,7 +116,7 @@ private struct NetworkInterfaceCard: View {
         Text(status).font(.system(size: 10)).foregroundColor(muted)
       }
       if row.interface.kind == .physical {
-        Text(row.interface.label + " · " + tr("链路速率：", "Reported link: ") + linkSpeed(row.interface.linkBits)).font(.system(size: 11)).foregroundColor(muted)
+        Text(row.interface.label + " · " + tr("连接速率：", "Link speed: ") + linkSpeed(row.interface.linkBits)).font(.system(size: 11)).foregroundColor(muted)
       }
       NetworkIPList(addresses: row.interface.addresses, tunnel: row.interface.kind == .tunnel)
       NetworkRateLabels(rate: row.rate)
@@ -124,6 +125,8 @@ private struct NetworkInterfaceCard: View {
   }
 }
 struct NetworkView: View {
+  var monitorVisible = true
+  var visibilityChanges: AnyPublisher<Bool, Never>? = nil
   @StateObject private var model = NetworkModel()
   var frame: NetworkFrame { model.frame }
   var body: some View {
@@ -131,14 +134,14 @@ struct NetworkView: View {
       VStack(alignment: .leading, spacing: 12) {
         HStack(alignment: .top, spacing: 12) {
           VStack(alignment: .leading, spacing: 7) {
-            Text(tr("物理网卡总吞吐", "Physical-interface total")).font(.system(size: 14, weight: .semibold)).foregroundColor(mint)
+            Text(tr("本机网络速度", "Total network speed")).font(.system(size: 14, weight: .semibold)).foregroundColor(mint)
             NetworkRateLabels(rate: frame.aggregate.last?.rate)
             NetworkTrend(points: frame.aggregate, now: frame.sampledAt)
-            Text(tr("只汇总当前启用的真实网卡；不重复计算 VPN、虚拟网卡或环回。", "Active physical interfaces only; excludes tunnel, virtual and loopback duplicates.")).font(.system(size: 10)).foregroundColor(muted)
+            Text(tr("总速度只统计本机实际网卡，VPN 等重复流量不另加。", "Counts actual network adapters without counting VPN or other virtual traffic twice.")).font(.system(size: 10)).foregroundColor(muted)
           }.padding(12).frame(maxWidth: .infinity, alignment: .leading).card()
           VStack(alignment: .leading, spacing: 7) {
             HStack {
-              Text(tr("公网出口 IP", "Public egress IP")).font(.system(size: 14, weight: .semibold)); Spacer()
+              Text(tr("公网 IP（对外地址）", "Public IP (external address)")).font(.system(size: 14, weight: .semibold)); Spacer()
               Button(model.publicLoading ? tr("查询中…", "Checking…") : tr("查询公网 IP", "Check public IP")) { model.refreshPublic() }.disabled(model.publicLoading)
             }
             HStack {
@@ -155,12 +158,15 @@ struct NetworkView: View {
         if !frame.available {
           Text(tr("正在读取网卡，或系统统计暂不可用。", "Reading interfaces, or system counters are unavailable.")).font(.caption).foregroundColor(muted)
         }
-        Text(tr("物理网卡及活动虚拟网卡", "Physical and active virtual interfaces")).font(.system(size: 14, weight: .semibold))
+        Text(tr("网络连接（有线、Wi-Fi 和正在使用的虚拟连接）", "Network connections (wired, Wi-Fi and active virtual)")).font(.system(size: 14, weight: .semibold))
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], alignment: .leading, spacing: 12) {
           ForEach(frame.rows) { row in NetworkInterfaceCard(row: row, now: frame.sampledAt) }
         }
         Text(tr("局域网与隧道地址来自系统；隧道不一定是 VPN。速率为十进制 MB/s（1 MB = 1,000,000 字节）；初次采样、断线、计数重置或不可读时显示空白。", "LAN and tunnel addresses are from the OS; a tunnel does not necessarily mean a VPN. Live rates use decimal MB/s. Initial, interrupted, reset or unavailable counters are blank.")).font(.system(size: 10)).foregroundColor(muted).fixedSize(horizontal: false, vertical: true)
       }.padding(.bottom, 8)
-    }.onAppear { model.start() }.onDisappear { model.stop() }
+    }.onAppear { if monitorVisible { model.start() } }
+      .onReceive(visibilityChanges ?? Empty<Bool, Never>().eraseToAnyPublisher()) { visible in
+        if visible { model.start() } else { model.stop() }
+      }.onDisappear { model.stop() }
   }
 }

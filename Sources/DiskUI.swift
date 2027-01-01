@@ -1,8 +1,8 @@
 import SwiftUI
 
-private let diskTint = Color(red: 1, green: 0.72, blue: 0.39)
+private let diskTint = ThemeColors.disk
 private let readTint = mint
-private let writeTint = Color(red: 0.45, green: 0.73, blue: 1)
+private let writeTint = ThemeColors.blue
 func rateLabel(_ value: Double?) -> String {
   value.map { String(format: "%.1f MB/s", $0) } ?? "— MB/s"
 }
@@ -17,7 +17,7 @@ struct DiskCapacity: View {
           Text(Hardware.storage(volume.capacity)).code(11)
         }
         GeometryReader { area in
-          Capsule().fill(.white.opacity(0.10)).overlay(alignment: .leading) {
+          Capsule().fill(ThemeColors.overlay.opacity(0.10)).overlay(alignment: .leading) {
             Capsule().fill(diskTint).frame(width: area.size.width * ratio / 100)
           }
         }.frame(height: 7)
@@ -40,7 +40,7 @@ struct DiskWideCapacity: View {
           Text(tr("总容量 ", "Total ") + Hardware.storage(v.capacity)).code(13)
         }
         GeometryReader { area in
-          Capsule().fill(.white.opacity(0.10)).overlay(alignment: .leading) {
+          Capsule().fill(ThemeColors.overlay.opacity(0.10)).overlay(alignment: .leading) {
             Capsule().fill(LinearGradient(colors: [diskTint.opacity(0.65), diskTint], startPoint: .leading,
               endPoint: .trailing)).frame(width: area.size.width * ratio / 100)
           }
@@ -60,7 +60,7 @@ struct DiskTrend: View {
     let latest = points.last?.rate
     let maxRate = max(1, points.compactMap(\.rate).map { max($0.read, $0.write) }.max() ?? 1)
     VStack(alignment: .leading, spacing: 6) {
-      Text(tr("磁盘 I/O", "Disk I/O")).font(.headline)
+      Text(tr("磁盘读写", "Disk read/write")).font(.headline)
       HStack {
         Text(tr("读 ", "R ") + rateLabel(latest?.read)).foregroundColor(readTint)
         Spacer(minLength: 2)
@@ -79,7 +79,7 @@ struct DiskTrend: View {
           let y = area.height * CGFloat(i) / 2
           grid.move(to: CGPoint(x: 0, y: y))
           grid.addLine(to: CGPoint(x: area.width, y: y))
-          ctx.stroke(grid, with: .color(.white.opacity(0.09)), lineWidth: 1)
+          ctx.stroke(grid, with: .color(ThemeColors.overlay.opacity(0.09)), lineWidth: 1)
         }
         for (key, tint) in [(\DiskRate.read, readTint), (\DiskRate.write, writeTint)] {
           var trace = Path()
@@ -119,7 +119,7 @@ struct DiskMetric: View {
         ForEach(disk.devices) { d in Text(d.id + " · " + d.name).tag(d.id) }
       }.labelsHidden().controlSize(.small)
       DiskCapacity(volume: device?.usage ?? (device == nil ? disk.usage : nil))
-      Text(tr("独立容量池 · 不含网络盘", "Independent pools · excludes network"))
+      Text(tr("本机磁盘 · 不含网络盘", "Local drives · excludes network"))
         .font(.caption2).foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
       Divider()
       DiskTrend(points: disk.points[id] ?? [])
@@ -135,7 +135,7 @@ struct DiskOverview: View {
       HStack {
         Label(tr("本地磁盘容量", "Local disk capacity"), systemImage: "internaldrive").font(.headline).foregroundColor(diskTint)
         Spacer()
-        Text(tr("独立容量池；APFS 共享空间仅计一次", "Independent pools; shared APFS space counted once"))
+        Text(tr("共享空间只统计一次", "Shared space counted only once"))
           .font(.caption).foregroundColor(muted)
       }
       DiskWideCapacity(volume: disk.usage)
@@ -157,7 +157,7 @@ struct DiskOverview: View {
               Label(device.name, systemImage: "network").font(.headline).lineLimit(1)
               Text(tr("网络卷 · 不计入本地总量", "Network volume · excluded from local total")).foregroundColor(muted).font(.caption)
               DiskCapacity(volume: device.usage)
-              Text(tr("远端物理 I/O 不可验证", "Remote physical I/O unavailable")).foregroundColor(muted).font(.caption)
+              Text(tr("无法读取网络盘的实际读写速度", "Network drive speed unavailable")).foregroundColor(muted).font(.caption)
             }.padding(12).frame(width: 220, height: 282, alignment: .topLeading).card()
           }
         }

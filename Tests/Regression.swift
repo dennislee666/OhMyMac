@@ -2,6 +2,36 @@ import Foundation
 import SQLite3
 
 func regression(_ temp: URL) throws {
+  // Real local mount snapshot is an owned value; a synthetic nested mount must be
+  // excluded from cleanup even if its path is otherwise a valid fixture directory.
+  precondition(LocalMounts.snapshot()?.isEmpty == false)
+  let scopeRoot = temp.appending(path: "scope-audit")
+  let nested = scopeRoot.appending(path: "nested-mount")
+  try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+  let regular = scopeRoot.appending(path: "ordinary")
+  try Data([1,2,3]).write(to: regular)
+  let scope = LocalCleanupScope(root: scopeRoot, fixtureMounts: [nested.path])!
+  precondition(scope.contains(regular) && !scope.contains(nested) && !scope.containsTree(scopeRoot))
+  precondition(!scope.contains(temp))
+  precondition(LocalMounts.alias("/System/Volumes/Data/Users/demo/a") == "/Users/demo/a")
+  let command = LocalCommand.run("/usr/bin/printf", ["fixture"], timeout: 2)
+  precondition(command?.status == 0 && command?.data == Data("fixture".utf8))
+  let commandStarted = ProcessInfo.processInfo.systemUptime
+  precondition(LocalCommand.run("/bin/sleep", ["2"], timeout: 0.1) == nil)
+  precondition(ProcessInfo.processInfo.systemUptime - commandStarted < 2)
+  precondition(LocalCommand.run("/usr/bin/printf", [String(repeating: "x", count: 2048)], timeout: 2, outputLimit: 32) == nil)
+  precondition(ManualQuitPolicy.eligible(owned: true, regular: true, bundle: "com.example.app", path: "/Applications/Example.app"))
+  precondition(!ManualQuitPolicy.eligible(owned: true, regular: false, bundle: "com.example.background", path: "/Applications/Example.app"))
+  precondition(!ManualQuitPolicy.eligible(owned: true, regular: true, bundle: "com.apple.finder", path: "/System/Library/CoreServices/Finder.app"))
+  precondition(!ManualQuitPolicy.eligible(owned: false, regular: true, bundle: "com.example.app", path: "/Applications/Example.app"))
+  let oversized = temp.appending(path: "oversized-history.json")
+  try Data().write(to: oversized)
+  let oversizedFile = try FileHandle(forWritingTo: oversized)
+  try oversizedFile.truncate(atOffset: 17 * 1024 * 1024)
+  try oversizedFile.close()
+  let rejectedHistory = History(oversized, readOnly: true)
+  precondition(rejectedHistory.failed && rejectedHistory.points.isEmpty)
+  print("PASS audit local mount boundary, bounded subprocess output/timeout, manual GUI-only control and oversized history guard")
   let old = Date().addingTimeInterval(-100 * 86400)
   let recent = Date().addingTimeInterval(-10 * 86400)
   let now0 = Date()

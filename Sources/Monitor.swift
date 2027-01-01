@@ -147,6 +147,14 @@ struct MachineCapacity {
     return String(format: "%.2f%%", value)
   }
 }
+enum ManualQuitPolicy {
+  static func eligible(owned: Bool, regular: Bool, bundle: String?, path: String?) -> Bool {
+    guard owned, regular, let bundle, !bundle.isEmpty, let path,
+      !path.hasPrefix("/System/Library/"), bundle != "com.apple.finder" else { return false }
+    // A novice-facing app never terminates system/background tasks via raw signals.
+    return true
+  }
+}
 struct TaskRow: Identifiable {
   let pid: Int32
   let born: UInt64
@@ -222,7 +230,7 @@ final class Reader {
       return TaskRow(
         pid: row.pid, born: row.born, name: name, ram: row.ram,
         cpu: change(\.cpu).map { $0 * nsPerCPUTick },
-        gpu: row.gpu > 0 ? change(\.gpu) : nil,
+        gpu: nil,
         allowed: row.uid == getuid() && row.pid > 1 && row.pid != getpid())
     }
   }
@@ -265,12 +273,13 @@ final class Monitor: ObservableObject {
   let reader = Reader()
   let optimizer: Optimizer
   private var coreReader = CoreReader()
+  private var sampledVisibleCores = false
   private var diskReader = DiskIOReader()
   let history: History
   @Published private(set) var seconds = Preferences.interval(
     UserDefaults.standard.integer(forKey: Preferences.intervalKey))
   var timer: Timer?
-  var visible = true
+  @Published var visible = true
   var onSample: ((Sample) -> Void)?
   var previewAlert: (() -> Void)?
   private var busy = false
@@ -317,7 +326,8 @@ final class Monitor: ObservableObject {
       lastDate = date
       let reset = elapsed <= 0 || elapsed > limit
       let cpu = cpuLoad()
-      let cores = coreReader.read(reset: reset)
+      let cores = includeTasks ? coreReader.read(reset: reset || !sampledVisibleCores) : []
+      sampledVisibleCores = includeTasks
       let gpu = GPUReading.read()
       let ram = usedMemory()
       let point = Sample(
@@ -334,7 +344,7 @@ final class Monitor: ObservableObject {
         return IdleObservation(app: app, metrics: raw)
       }
       let list = includeTasks ? reader.tasks(reset: reset, limit: limit) : []
-      let swap = (includeTasks || !idleApps.isEmpty || measureSwap) ? SwapUsage.read() : nil
+      let swap = (includeTasks || measureSwap) ? SwapUsage.read() : nil
       let disk = includeTasks ? diskReader.read(date: date, limit: limit, reset: reset) : DiskFrame.empty
       let snapshot =
         includeTasks
@@ -344,9 +354,9 @@ final class Monitor: ObservableObject {
         : nil
       DispatchQueue.main.async { [self] in
         optimizer.observe(idle, point: point, swap: swap, gpuForIdle: gpu.idleLoad, monotonic: monotonic,
-          reset: reset, cadence: cadence)
+          reset: reset, cadence: cadence, publishUI: visible || measureSwap)
         onSample?(point)
-        if let snapshot { frame = snapshot }
+        if visible, let snapshot { frame = snapshot }
         busy = false
       }
     }

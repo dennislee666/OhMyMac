@@ -163,11 +163,11 @@ final class Optimizer: ObservableObject {
     return apps.compactMap(target)
   }
   func observe(_ observations: [IdleObservation], point: Sample, swap: SwapUsage?, gpuForIdle: Double?,
-    monotonic: TimeInterval, reset: Bool, cadence: Int
+    monotonic: TimeInterval, reset: Bool, cadence: Int, publishUI: Bool = true
   ) {
     ageLimit = Double(cadence) + 2.5
     let readings = ResourceReading(sample: point, swap: swap)
-    current = readings
+    if publishUI { current = readings }
     var next = [Int32: IdleEvidence]()
     for value in observations {
       guard let app = NSRunningApplication(processIdentifier: value.app.pid),
@@ -176,10 +176,12 @@ final class Optimizer: ObservableObject {
         limit: ageLimit, gpu: gpuForIdle, reset: reset)
     }
     tracks = next
-    eligibleCount = next.count
-    longest = next.values.map { Int($0.duration / 60) }.max() ?? 0
-    suggestions = next.values.filter(\.ready).map { IdleSuggestion(evidence: $0) }
-      .sorted { $0.memory == $1.memory ? $0.pid < $1.pid : $0.memory > $1.memory }
+    if publishUI {
+      eligibleCount = next.count
+      longest = next.values.map { Int($0.duration / 60) }.max() ?? 0
+      suggestions = next.values.filter(\.ready).map { IdleSuggestion(evidence: $0) }
+        .sorted { $0.memory == $1.memory ? $0.pid < $1.pid : $0.memory > $1.memory }
+    }
     if let run, let end = run.readyAfter, monotonic >= end {
       let waiting = run.requested.filter {
         guard let app = NSRunningApplication(processIdentifier: $0.pid) else { return false }

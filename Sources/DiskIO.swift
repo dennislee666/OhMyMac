@@ -116,12 +116,9 @@ struct DiskTopology {
     let missingPools = containers == nil || unmeasurable || devices.contains { $0.usage == nil && !unknown.contains($0.id) }
     let validAggregate = !missingPools && !devices.isEmpty && !pools.isEmpty
     // MNT_NOWAIT uses the kernel's cached mount statistics; no round trip to a remote NAS.
-    var mounts: UnsafeMutablePointer<statfs>?
-    let mountCount = getmntinfo(&mounts, MNT_NOWAIT)
     var network = [DiskDevice]()
-    if let mounts, mountCount > 0 {
-      for i in 0..<Int(mountCount) {
-        var m = mounts[i]
+    if let mounts = LocalMounts.snapshot() {
+      for var m in mounts {
         func str<T>(_ tuple: inout T) -> String {
           withUnsafeBytes(of: &tuple) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         }

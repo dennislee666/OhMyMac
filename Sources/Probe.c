@@ -33,14 +33,9 @@ int snapshot(Row *rows, int capacity) {
     else if (proc_name(r->pid, r->name, sizeof r->name) <= 0)
       strlcpy(r->name, info.pbsd.pbi_comm, sizeof r->name);
     r->gpu = UINT64_MAX;
-    mach_port_t t;
-    if (task_name_for_pid(mach_task_self(), r->pid, &t) == KERN_SUCCESS) {
-      task_power_info_v2_data_t p = {0};
-      mach_msg_type_number_t cnt = TASK_POWER_INFO_V2_COUNT;
-      if (!task_info(t, TASK_POWER_INFO_V2, (task_info_t)&p, &cnt))
-        r->gpu = p.gpu_energy.task_gpu_utilisation;
-      mach_port_deallocate(mach_task_self(), t);
-    }
+    // No documented conversion of per-process task_gpu_utilisation to a GPU
+    // capacity percentage across drivers. Keep unavailable and avoid task ports.
+
   }
   return count;
 }

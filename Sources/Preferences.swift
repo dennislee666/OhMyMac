@@ -1,6 +1,17 @@
 import Foundation
 
+enum ThemeMode: String, CaseIterable, Identifiable {
+  case dark, light
+  var id: String { rawValue }
+  static func resolved(_ value: String?) -> ThemeMode { value.flatMap(ThemeMode.init(rawValue:)) ?? .dark }
+  static func current(defaults: UserDefaults = .standard) -> ThemeMode {
+    resolved(defaults.string(forKey: Preferences.themeKey))
+  }
+  func save(defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: Preferences.themeKey) }
+}
+
 enum Preferences {
+  static let themeKey = "interfaceTheme"
   static let languageKey = "interfaceLanguage"
   static let thresholdKey = "menuLoadThreshold"
   static let thresholds = [80, 85, 90, 95]
@@ -22,8 +33,8 @@ enum Preferences {
   }
   static var version: String {
     let info = Bundle.main.infoDictionary
-    let release = info?["CFBundleShortVersionString"] as? String ?? "1.6.0"
-    let build = info?["CFBundleVersion"] as? String ?? "9"
+    let release = info?["CFBundleShortVersionString"] as? String ?? "1.7.0"
+    let build = info?["CFBundleVersion"] as? String ?? "10"
     return "\(release) (\(build))"
   }
 }

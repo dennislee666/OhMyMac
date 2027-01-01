@@ -117,12 +117,12 @@ final class MenuIndicator: NSObject {
     }
     let image = red ? (bright ? AppleMark.red : AppleMark.dimRed) : AppleMark.normal
     if button.image !== image { button.image = image }
-    let metrics = ["CPU", "GPU", tr("内存", "Memory")]
+    let metrics = ["CPU", "GPU", tr("内存占用", "RAM usage")]
     var lines = [tr("打开 OhMyMac", "Open OhMyMac")]
     if previewTimer != nil { lines.append(tr("提醒预览", "Alert preview")) }
     if alarm {
       let resources = warning.active.sorted().map { metrics[$0] }.joined(separator: " / ")
-      lines.append(tr("高负载", "High load") + " · " + resources)
+      lines.append(tr("资源占用提醒", "Resource usage alert") + " · " + resources)
     }
     if let sample {
       lines.append(

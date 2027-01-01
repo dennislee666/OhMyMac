@@ -3,8 +3,10 @@ import SwiftUI
 struct SettingsPage: View {
   @ObservedObject var model: Monitor
   @Binding var language: String
+  @Binding var theme: String
   @AppStorage(Preferences.thresholdKey) private var threshold = 90
   var body: some View {
+    ScrollView {
     VStack(alignment: .leading, spacing: 14) {
       Text(tr("设置", "Settings")).font(.title2.bold())
       VStack(alignment: .leading, spacing: 14) {
@@ -56,6 +58,16 @@ struct SettingsPage: View {
             "System default uses Chinese for Chinese systems and English for all others.")
         ).foregroundColor(muted)
       }.padding(18).card()
+      VStack(alignment: .leading, spacing: 12) {
+        Label(tr("外观", "Appearance"), systemImage: "circle.lefthalf.filled")
+          .font(.headline).foregroundColor(mint)
+        Picker("", selection: Binding(get: { ThemeMode.resolved(theme).rawValue }, set: { theme = $0 })) {
+          Text(tr("深色", "Dark")).tag(ThemeMode.dark.rawValue)
+          Text(tr("浅色", "Light")).tag(ThemeMode.light.rawValue)
+        }.labelsHidden().pickerStyle(.segmented)
+        Text(tr("立即切换并记住选择。首次使用默认深色。", "Changes apply immediately and are remembered. Dark is the initial default."))
+          .foregroundColor(muted).font(.callout)
+      }.padding(18).card()
       HStack {
         Image(nsImage: AppleMark.normal).foregroundColor(mint)
         Text("OhMyMac").font(.headline).foregroundColor(mint)
@@ -63,7 +75,7 @@ struct SettingsPage: View {
         Text(tr("软件版本", "Version")).foregroundColor(muted)
         Text(Preferences.version).code(14)
       }.padding(18).card()
-      Spacer()
     }.padding(4)
+    }
   }
 }
