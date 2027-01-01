@@ -109,6 +109,12 @@ import AppKit
     Thread.sleep(forTimeInterval: 2)
     let cpu = cpuLoad()
     let ram = usedMemory()
+    if let swap = SwapUsage.read() {
+      precondition(swap.used <= swap.total)
+      print("Swap used", swap.used, "of", swap.total, "bytes", percent(swap.percentage))
+    } else {
+      print("Swap unavailable in this environment")
+    }
     let device = GPUReading.read()
     let gpu = device.load
     let cores = reader.read()

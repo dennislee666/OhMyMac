@@ -1,8 +1,8 @@
-# OhMyMac 1.5
+# OhMyMac 1.5.1
 
 原生 macOS 菜单栏应用，支持 macOS 13 Ventura 及以上的 Apple 芯片与 Intel Mac。SwiftUI、AppKit 和一个用于读取 Mach、libproc 统计的 C 接口，无第三方依赖。
 
-OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. View per-core CPU bars, GPU activity and ten hours of memory history, inspect processes and review cleanup suggestions. The interface supports English and Chinese.
+OhMyMac is a native macOS menu bar monitor for Apple Silicon and Intel Macs. View per-core CPU bars, GPU activity, ten hours of memory history and current swap usage. Inspect processes and review cleanup suggestions in English or Chinese.
 
 ## 快速开始 / Quick start
 
@@ -48,6 +48,7 @@ The build creates a locally signed Universal 2 app. No administrator privileges 
 
 - 整机 CPU 从 Mach 忙碌与空闲计数差计算。逐核负载由系统实际返回的各逻辑处理器计数计算。Intel 的逻辑处理器数可能多于物理核心数。首次采样、休眠或核心数变化后，需要等到下一次采样。采样层进程 CPU 使用两次累计运行时间之差，单核为 100%，多线程进程可能超过 100%。程序页再除以全机逻辑核心数，例如 10 个逻辑核心中的一个满载显示 10%。
 - 内存为内部页、固定页和压缩器占用页之和扣除可清除页的估算。进程采用常驻集 RSS，可能包含共享页，不能直接相加对比整机。
+- 内存卡片下半部分分为最近 10 小时的物理内存趋势和实时交换区用量。交换区数据来自 `vm.swapusage`，进度条表示已用量占当前已分配容量的比例。macOS 会按需调整容量。未分配时显示「0 MB 未分配」，读取失败时显示「暂无读数」。交换区用量单独展示，不计入物理内存占比或历史。
 - GPU 读取 IOAccelerator 的 Device Utilization % 或 GPU Activity(%)，多设备取可读的最大值，显示该设备的驱动名称，名称缺失时回退为默认 Metal 设备。GPU 核心数由驱动报告。只有驱动提供与核数匹配的逐核百分比数组时才使用逐核柱。当前 M4 只能读取设备、渲染和分块利用率，这三项可能重叠，不能相加，也不代表三个核心。驱动不公开的数据留空。监控页简版排行尝试用 TASK_POWER_INFO_V2 的累计 GPU 时间差估算单进程占用率，缺少权限、无有效计数或首个采样时显示横线。M4 实测整机可读，进程计数全部为零，无法提供有效的进程 GPU 排名。程序页不将累计 GPU 时间换算为设备容量占比。完全磁盘访问权限无法保证开放 GPU 数据。
 
 ## 构建和验证

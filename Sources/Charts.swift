@@ -199,7 +199,7 @@ private struct Trend: View {
               }
             }
           }
-      }.frame(minHeight: long ? 55 : 39, maxHeight: long ? 170 : 74)
+      }.frame(minHeight: long ? 55 : 39, maxHeight: long ? 118 : 74)
       if long {
         HStack {
           Text(label(series.now.addingTimeInterval(-36000)))
@@ -212,6 +212,52 @@ private struct Trend: View {
     }.accessibilityElement(children: .combine)
   }
 }
+
+private struct SwapMeter: View {
+  let usage: SwapUsage?
+  private var hint: String {
+    guard let usage else { return tr("无法读取交换区用量", "Swap usage is unavailable") }
+    guard usage.total > 0 else { return tr("系统尚未分配交换区", "No swap space allocated yet") }
+    return tr(
+      "已用交换区 / 当前已分配空间。macOS 会按需调整容量。",
+      "Swap used / currently allocated space. macOS adjusts capacity as needed.")
+  }
+
+  var body: some View {
+    let tint = colors[2]
+    VStack(spacing: 4) {
+      HStack(spacing: 5) {
+        Image(systemName: "arrow.left.arrow.right").foregroundColor(tint).accessibilityHidden(true)
+        Text(tr("交换区已用", "Swap used")).font(.system(size: 12, weight: .medium))
+        Spacer(minLength: 2)
+        if let usage {
+          Text(usage.used == 0 ? "0 MB" : size(usage.used)).code(12).foregroundColor(tint)
+          if usage.total > 0 {
+            Text("/ " + size(usage.total)).code(11).foregroundColor(muted)
+          } else {
+            Text(tr("未分配", "Unallocated")).font(.caption).foregroundColor(muted)
+          }
+        } else {
+          Text(tr("暂无读数", "Unavailable")).font(.caption).foregroundColor(muted)
+        }
+      }.lineLimit(1).minimumScaleFactor(0.8)
+      HStack(spacing: 8) {
+        Capsule().fill(.white.opacity(0.085))
+          .overlay(alignment: .leading) {
+            if let load = usage?.percentage, load > 0 {
+              GeometryReader { geo in
+                Capsule().fill(
+                  LinearGradient(colors: [tint.opacity(0.55), tint], startPoint: .leading, endPoint: .trailing)
+                ).frame(width: geo.size.width * load / 100)
+              }
+            }
+          }.frame(height: 6)
+        Text(percent(usage?.percentage)).code(11).foregroundColor(usage?.percentage == nil ? muted : tint)
+      }
+    }.help(hint).accessibilityElement(children: .combine).accessibilityHint(hint)
+  }
+}
+
 private struct CoreBars: View {
   let cpu: Bool
   let frame: Frame
@@ -302,7 +348,7 @@ private struct CoreBars: View {
           .onAppear { plotWidth = proxy.size.width }
           .onChange(of: proxy.size.width) { plotWidth = $0 }
         }
-      }.frame(minHeight: 72, maxHeight: 187)
+      }.frame(minHeight: 122, maxHeight: 187)
     }
   }
 }
@@ -310,6 +356,7 @@ private struct CoreBars: View {
 struct Metric: View {
   @ObservedObject var model: Monitor
   let index: Int
+  let height: CGFloat
   var body: some View {
     let frame = model.frame
     let value = frame.sample.values[index]
@@ -341,10 +388,14 @@ struct Metric: View {
         .system(size: 12, weight: .medium)
       )
       .foregroundColor(muted).lineLimit(1).minimumScaleFactor(0.75)
-      Trend(series: frame.live[index])
+      Trend(series: frame.live[index]).frame(height: min(93, max(58, height - 290)))
       Divider()
       if index == 2 {
-        Trend(series: frame.memoryHistory)
+        VStack(spacing: 8) {
+          Trend(series: frame.memoryHistory)
+          Divider()
+          SwapMeter(usage: frame.swap)
+        }
       } else {
         CoreBars(cpu: index == 0, frame: frame)
       }

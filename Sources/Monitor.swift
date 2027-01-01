@@ -2,6 +2,29 @@ import AppKit
 import IOKit
 import Metal
 
+struct SwapUsage {
+  let used: UInt64
+  let total: UInt64
+
+  init?(used: UInt64, total: UInt64) {
+    guard used <= total else { return nil }
+    self.used = used
+    self.total = total
+  }
+
+  // macOS can report a valid zero before it allocates any swap files.
+  var percentage: Double? { total > 0 ? 100 * Double(used) / Double(total) : nil }
+
+  static func read() -> SwapUsage? {
+    var info = xsw_usage()
+    var length = MemoryLayout<xsw_usage>.size
+    guard sysctlbyname("vm.swapusage", &info, &length, nil, 0) == 0,
+      length == MemoryLayout<xsw_usage>.size
+    else { return nil }
+    return SwapUsage(used: info.xsu_used, total: info.xsu_total)
+  }
+}
+
 struct CoreReader {
   private var previous = [CoreTicks]()
 
@@ -202,13 +225,14 @@ struct Frame {
   let sample: Sample
   let live: [Series]
   let memoryHistory: Series
+  let swap: SwapUsage?
   let cpuCores: [Double?]
   let gpu: GPUReading
   let tasks: [TaskRow]
   let warning: String
   init(
     _ points: [Sample], tasks: [TaskRow] = [], failed: Bool = false, cpuCores: [Double?] = [],
-    gpu: GPUReading = GPUReading()
+    gpu: GPUReading = GPUReading(), swap: SwapUsage? = nil
   ) {
     let last = points.last ?? Sample(date: Date(), values: [])
     sample = last
@@ -216,6 +240,7 @@ struct Frame {
       points.suffix(40).filter { last.date.timeIntervalSince($0.date) <= 60 && $0.legacy != true })
     live = (0..<3).map { Series(short, index: $0, now: last.date, duration: 60) }
     memoryHistory = Series(points, index: 2, now: last.date, duration: 36000)
+    self.swap = swap
     self.cpuCores = cpuCores
     self.gpu = gpu
     self.tasks = tasks
@@ -291,7 +316,9 @@ final class Monitor: ObservableObject {
       let list = includeTasks ? reader.tasks(reset: reset, limit: limit) : []
       let snapshot =
         includeTasks
-        ? Frame(history.points, tasks: list, failed: history.failed, cpuCores: cores, gpu: gpu)
+        ? Frame(
+          history.points, tasks: list, failed: history.failed, cpuCores: cores, gpu: gpu,
+          swap: SwapUsage.read())
         : nil
       DispatchQueue.main.async { [self] in
         onSample?(point)

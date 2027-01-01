@@ -28,7 +28,11 @@ import SwiftUI
         mode == "missing"
         ? GPUReading()
         : GPUReading(stats: ["Core Utilization %": bars.map { NSNumber(value: $0) }], count: width, name: "Test GPU")
-      model.frame = Frame(points, cpuCores: bars, gpu: gpu)
+      let swap = mode == "missing"
+        ? nil
+        : mode.hasPrefix("fixtureZero")
+          ? SwapUsage(used: 0, total: 0) : SwapUsage(used: 1536 << 20, total: 4 << 30)
+      model.frame = Frame(points, cpuCores: bars, gpu: gpu, swap: swap)
     }
     let cleanup = mode.hasPrefix("cleanup")
     let cleaner = Cleaner()

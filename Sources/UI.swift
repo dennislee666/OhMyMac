@@ -403,10 +403,18 @@ struct Dashboard: View {
     VStack(spacing: 14) {
       header
       if tab == 0 {
-        HStack(spacing: 14) { ForEach(0..<3) { i in Metric(model: model, index: i) } }
-      }
-      if tab < 2 {
-        ProcessList(model: model, compact: tab == 0, tab: $tab).id(tab)
+        GeometryReader { area in
+          // Reserve room for five rows when possible. Let the ranking scroll on short screens.
+          let height = min(448, max(348, area.size.height - 14 - 278))
+          VStack(spacing: 14) {
+            HStack(spacing: 14) {
+              ForEach(0..<3) { i in Metric(model: model, index: i, height: height) }
+            }.frame(height: height)
+            ProcessList(model: model, compact: true, tab: $tab)
+          }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      } else if tab == 1 {
+        ProcessList(model: model, compact: false, tab: $tab)
       } else if tab == 2 {
         CleanupView(cleaner: cleaner)
       } else if tab == 3 {

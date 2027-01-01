@@ -59,3 +59,9 @@
 - `Sources/Monitor.swift` 计算每个逻辑核心的忙碌比例。GPU 的设备负载、核心数量和阶段统计来自同一个 IOAccelerator 实例。仅在 Core Utilization % 数组长度与驱动报告的核数相符时读取逐核值。此路径仅通过模拟数据验证，未发现提供该数组的实机。本机 M4 的驱动公开的是设备、渲染和分块统计。
 - `Sources/Charts.swift` 保留三项实时曲线及内存的 10 小时趋势。CPU 和 GPU 下方显示可横向滚动的柱状图。历史库仍保留整机快照，不保存逐核数据。
 - `Tests/Regression.swift` 覆盖 1 到 128 核的多种模拟规格、计数器回绕、缺测、数组不匹配及 GPU 阶段回退。可用 `.build/render -testCores 24 fixtureSmall` 检查多核心布局，测试窗口会标明示例数据。
+
+## 1.5.1 交换区用量
+
+- `Sources/Monitor.swift` 在面板显示时通过后台采样队列读取 `vm.swapusage`。校验返回状态、结构体长度和用量范围。交换区仅存于当前 `Frame`，物理内存历史和告警口径保持不变。
+- `Sources/Charts.swift` 在 10 小时趋势下显示已用量、当前分配量和占比。未分配时省略百分比，已分配但空闲时显示 0%，读取失败时标明缺测。
+- `Tests/Regression.swift` 覆盖未分配、零占用、满载、异常值、64 位容量和历史隔离。`Tests/Render.swift` 提供 fixtureSwapSmall、fixtureZeroSmall 和 missing 模式，便于检查紧凑布局和无数据状态。

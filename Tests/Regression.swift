@@ -3,6 +3,18 @@ import SQLite3
 
 func regression(_ temp: URL) throws {
   let now = Date()
+  precondition(Frame([]).swap == nil)
+  precondition(SwapUsage(used: 1, total: 0) == nil)
+  precondition(SwapUsage(used: 129, total: 128) == nil)
+  let unallocated = SwapUsage(used: 0, total: 0)
+  precondition(unallocated?.used == 0 && unallocated?.percentage == nil)
+  precondition(SwapUsage(used: 0, total: 128)?.percentage == 0)
+  precondition(SwapUsage(used: 128, total: 128)?.percentage == 100)
+  let swap = SwapUsage(used: 6 << 30, total: 16 << 30)
+  let memory = Frame([Sample(date: now, values: [nil, nil, 81])], swap: swap)
+  precondition(memory.swap?.percentage == 37.5 && memory.memoryHistory.peak == 81)
+  precondition(memory.memoryHistory.duration == 36000 && memory.live[2].duration == 60)
+  print("PASS swap allocation, missing, zero, full, 64-bit sizes and separate RAM history")
   let before = CoreTicks(user: 1, system: 4, idle: 5, nice: 0)
   precondition(
     CoreReader.percent(CoreTicks(user: 5, system: 5, idle: 20, nice: 0), since: before) == 25)
